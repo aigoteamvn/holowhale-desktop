@@ -50,6 +50,7 @@ struct FrameUniforms {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct BloomParams {
     info: [f32; 4],
+    tile_rect: [f32; 4],
     rects: [[f32; 4]; 4],
 }
 
@@ -117,14 +118,12 @@ pub struct Renderer {
     sampler: Sampler,
     frame_ubuf: Buffer,
     frame_bg: BindGroup,
-    whale_2d_bufs: GpuWhaleBuffers,
-    whale_3d_bufs: GpuWhaleBuffers,
+    active_mode: AnimationMode,
+    whale_bufs: GpuWhaleBuffers,
     quad_vb: Buffer,
     quad_ib: Buffer,
-    particles_2d_buf: Buffer,
-    particles_2d_count: u32,
-    particles_3d_buf: Buffer,
-    particles_3d_count: u32,
+    particles_buf: Buffer,
+    particles_count: u32,
     current_density: ParticleDensity,
     active_rects: [[f32; 4]; 4],
     active_rect_count: u32,
@@ -141,6 +140,7 @@ impl Renderer {
         dcomp_visual_ptr: *mut c_void,
         width: u32,
         height: u32,
+        mode: AnimationMode,
         density: ParticleDensity,
     ) -> Result<Self, String> {
         let instance = Instance::new(&wgpu::InstanceDescriptor {
@@ -152,17 +152,22 @@ impl Renderer {
             .create_surface_unsafe(SurfaceTargetUnsafe::CompositionVisual(dcomp_visual_ptr))
             .map_err(|e| format!("create_surface_unsafe(CompositionVisual) failed: {e}"))?;
 
-        Self::init_internal(instance, Some(surface), width, height, density)
+        Self::init_internal(instance, Some(surface), width, height, mode, density)
     }
 
     /// Initialize an offscreen-only `wgpu` DX12 renderer (used for headless
     /// automated verification and deterministic screenshot capture).
-    pub fn new_headless(width: u32, height: u32, density: ParticleDensity) -> Result<Self, String> {
+    pub fn new_headless(
+        width: u32,
+        height: u32,
+        mode: AnimationMode,
+        density: ParticleDensity,
+    ) -> Result<Self, String> {
         let instance = Instance::new(&wgpu::InstanceDescriptor {
             backends: Backends::DX12,
             ..Default::default()
         });
-        Self::init_internal(instance, None, width, height, density)
+        Self::init_internal(instance, None, width, height, mode, density)
     }
 
     fn init_internal(
@@ -170,6 +175,7 @@ impl Renderer {
         surface: Option<Surface<'static>>,
         width: u32,
         height: u32,
+        mode: AnimationMode,
         density: ParticleDensity,
     ) -> Result<Self, String> {
         let width = width.max(1);
@@ -260,10 +266,8 @@ impl Renderer {
             }],
         });
 
-        let geom_2d = build_whale_2d();
-        let geom_3d = build_whale_3d();
-        let whale_2d_bufs = GpuWhaleBuffers::upload(&device, "Whale2D", &geom_2d);
-        let whale_3d_bufs = GpuWhaleBuffers::upload(&device, "Whale3D", &geom_3d);
+        let whale_bufs = upload_mode_geometry(&device, mode);
+        let (particles_buf, particles_count) = upload_mode_particles(&device, mode, density);
 
         let quad_vb = device.create_buffer_init(&BufferInitDescriptor {
             label: Some("Particle Quad VB"),
@@ -276,17 +280,15 @@ impl Renderer {
             usage: BufferUsages::INDEX,
         });
 
-        let (particles_2d_buf, particles_2d_count, particles_3d_buf, particles_3d_count) =
-            upload_particle_buffers(&device, density);
-
         let targets = create_offscreen_targets(&device, &pipelines, &sampler, width, height);
 
         info!(
-            "Renderer ready: {}x{} format={:?} alpha={:?} particles={}",
+            "Renderer ready: tile={}x{} format={:?} alpha={:?} mode={:?} particles={}",
             width,
             height,
             format,
             alpha_mode,
+            mode,
             density.particle_count()
         );
 
@@ -299,14 +301,12 @@ impl Renderer {
             sampler,
             frame_ubuf,
             frame_bg,
-            whale_2d_bufs,
-            whale_3d_bufs,
+            active_mode: mode,
+            whale_bufs,
             quad_vb,
             quad_ib,
-            particles_2d_buf,
-            particles_2d_count,
-            particles_3d_buf,
-            particles_3d_count,
+            particles_buf,
+            particles_count,
             current_density: density,
             active_rects: [[0.0; 4]; 4],
             active_rect_count: 0,
@@ -348,18 +348,25 @@ impl Renderer {
         info!("Renderer resized to {}x{}", width, height);
     }
 
-    /// Update GPU particle buffers when the user switches Low / Medium / High preset.
-    pub fn set_particle_density(&mut self, density: ParticleDensity) {
-        if self.current_density == density {
-            return;
+    /// Update GPU geometry/particle buffers lazily when mode or particle preset changes.
+    pub fn set_mode_and_density(&mut self, mode: AnimationMode, density: ParticleDensity) {
+        let mode_changed = self.active_mode != mode;
+        let density_changed = self.current_density != density;
+        if mode_changed {
+            self.whale_bufs = upload_mode_geometry(&self.device, mode);
+            self.active_mode = mode;
         }
-        let (b2, c2, b3, c3) = upload_particle_buffers(&self.device, density);
-        self.particles_2d_buf = b2;
-        self.particles_2d_count = c2;
-        self.particles_3d_buf = b3;
-        self.particles_3d_count = c3;
-        self.current_density = density;
-        info!("Updated particle density to {:?} ({} particles)", density, density.particle_count());
+        if mode_changed || density_changed {
+            let (pbuf, pcount) = upload_mode_particles(&self.device, mode, density);
+            self.particles_buf = pbuf;
+            self.particles_count = pcount;
+            self.current_density = density;
+            info!(
+                "Updated GPU buffers: mode={:?} particles={}",
+                mode,
+                density.particle_count()
+            );
+        }
     }
 
     /// Render one live frame to the DirectComposition swapchain.
@@ -389,12 +396,13 @@ impl Renderer {
     /// Render a single frame to an offscreen RGBA8 texture and save it as a
     /// premultiplied-alpha transparent PNG (for automated testing and screenshots).
     pub fn render_to_png(
-        &self,
+        &mut self,
         pose: &WhalePose,
         settings: &Settings,
         path: &Path,
         dark_backdrop: bool,
     ) -> Result<(), String> {
+        self.set_mode_and_density(settings.animation_mode, settings.particle_density);
         let w = self.surface_config.width;
         let h = self.surface_config.height;
 
@@ -545,9 +553,10 @@ impl Renderer {
         self.queue
             .write_buffer(&self.frame_ubuf, 0, bytemuck::bytes_of(&uniforms));
 
-        // Update composite glow intensity + active monitor mask rects
+        // Update composite glow intensity + moving tile rect + active monitor mask rects
         let comp_params = BloomParams {
             info: [0.0, 0.0, glow_norm, self.active_rect_count as f32],
+            tile_rect: pose.tile_rect_norm,
             rects: self.active_rects,
         };
         self.queue
@@ -559,10 +568,10 @@ impl Renderer {
                 label: Some("HoloWhale Frame Encoder"),
             });
 
-        // Pass 1: Render holographic whale mesh + skeleton + GPU particles into HDR buffer
+        // Pass 1: Render holographic whale mesh + skeleton + GPU particles into compact tile buffer
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("HDR Hologram Pass"),
+                label: Some("Hologram Scene Pass"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &self.targets.hdr_view,
                     resolve_target: None,
@@ -581,100 +590,87 @@ impl Renderer {
                 occlusion_query_set: None,
             });
 
-            let whale = if is_3d {
-                &self.whale_3d_bufs
-            } else {
-                &self.whale_2d_bufs
-            };
-            let (part_buf, part_count) = if is_3d {
-                (&self.particles_3d_buf, self.particles_3d_count)
-            } else {
-                (&self.particles_2d_buf, self.particles_2d_count)
-            };
-
             // 1a. Translucent volumetric body shell
             pass.set_pipeline(&self.pipelines.whale_mesh);
             pass.set_bind_group(0, &self.frame_bg, &[]);
-            pass.set_vertex_buffer(0, whale.mesh_vb.slice(..));
-            pass.set_index_buffer(whale.mesh_ib.slice(..), IndexFormat::Uint32);
-            pass.draw_indexed(0..whale.mesh_index_count, 0, 0..1);
+            pass.set_vertex_buffer(0, self.whale_bufs.mesh_vb.slice(..));
+            pass.set_index_buffer(self.whale_bufs.mesh_ib.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(0..self.whale_bufs.mesh_index_count, 0, 0..1);
 
             // 1b. Glowing neon skeleton, ribs & wireframe
             pass.set_pipeline(&self.pipelines.skeleton);
             pass.set_bind_group(0, &self.frame_bg, &[]);
-            pass.set_vertex_buffer(0, whale.skel_vb.slice(..));
-            pass.draw(0..whale.skel_vertex_count, 0..1);
+            pass.set_vertex_buffer(0, self.whale_bufs.skel_vb.slice(..));
+            pass.draw(0..self.whale_bufs.skel_vertex_count, 0..1);
 
             // 1c. Thousands of GPU-instanced luminous particles & trails
             pass.set_pipeline(&self.pipelines.particles);
             pass.set_bind_group(0, &self.frame_bg, &[]);
             pass.set_vertex_buffer(0, self.quad_vb.slice(..));
-            pass.set_vertex_buffer(1, part_buf.slice(..));
+            pass.set_vertex_buffer(1, self.particles_buf.slice(..));
             pass.set_index_buffer(self.quad_ib.slice(..), IndexFormat::Uint16);
-            pass.draw_indexed(0..6, 0, 0..part_count);
+            pass.draw_indexed(0..6, 0, 0..self.particles_count);
         }
 
-        // Pass 2: Downsample bright glow -> bloom_a (quarter resolution)
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Bloom Downsample Pass"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &self.targets.bloom_a_view,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::TRANSPARENT),
-                        store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.pipelines.bloom_downsample);
-            pass.set_bind_group(0, &self.targets.downsample_bg, &[]);
-            pass.draw(0..3, 0..1);
-        }
-
-        // Pass 3: Horizontal Gaussian blur (bloom_a -> bloom_b)
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Bloom Blur H"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &self.targets.bloom_b_view,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::TRANSPARENT),
-                        store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.pipelines.bloom_blur);
-            pass.set_bind_group(0, &self.targets.blur_h_bg, &[]);
-            pass.draw(0..3, 0..1);
-        }
-
-        // Pass 4: Vertical Gaussian blur (bloom_b -> bloom_a)
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("Bloom Blur V"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &self.targets.bloom_a_view,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::TRANSPARENT),
-                        store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.pipelines.bloom_blur);
-            pass.set_bind_group(0, &self.targets.blur_v_bg, &[]);
-            pass.draw(0..3, 0..1);
+        // Passes 2-4: Quarter-resolution separable Gaussian bloom (skipped entirely when glow=0%)
+        if settings.glow_intensity > 0 {
+            {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("Bloom Downsample Pass"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &self.targets.bloom_a_view,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&self.pipelines.bloom_downsample);
+                pass.set_bind_group(0, &self.targets.downsample_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("Bloom Blur H"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &self.targets.bloom_b_view,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&self.pipelines.bloom_blur);
+                pass.set_bind_group(0, &self.targets.blur_h_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("Bloom Blur V"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &self.targets.bloom_a_view,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&self.pipelines.bloom_blur);
+                pass.set_bind_group(0, &self.targets.blur_v_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
 
         // Pass 5: Composite HDR scene + soft bloom -> premultiplied alpha swapchain
@@ -703,23 +699,34 @@ impl Renderer {
     }
 }
 
-fn upload_particle_buffers(
+fn upload_mode_geometry(device: &Device, mode: AnimationMode) -> GpuWhaleBuffers {
+    match mode {
+        AnimationMode::ModeA => {
+            let geom = build_whale_2d();
+            GpuWhaleBuffers::upload(device, "Whale2D", &geom)
+        }
+        AnimationMode::ModeB => {
+            let geom = build_whale_3d();
+            GpuWhaleBuffers::upload(device, "Whale3D", &geom)
+        }
+    }
+}
+
+fn upload_mode_particles(
     device: &Device,
+    mode: AnimationMode,
     density: ParticleDensity,
-) -> (Buffer, u32, Buffer, u32) {
-    let p2 = build_particles_2d(density);
-    let p3 = build_particles_3d(density);
-    let b2 = device.create_buffer_init(&BufferInitDescriptor {
-        label: Some("Particles 2D Instance Buffer"),
-        contents: bytemuck::cast_slice(&p2),
+) -> (Buffer, u32) {
+    let data = match mode {
+        AnimationMode::ModeA => build_particles_2d(density),
+        AnimationMode::ModeB => build_particles_3d(density),
+    };
+    let buf = device.create_buffer_init(&BufferInitDescriptor {
+        label: Some("Particles Instance Buffer"),
+        contents: bytemuck::cast_slice(&data),
         usage: BufferUsages::VERTEX,
     });
-    let b3 = device.create_buffer_init(&BufferInitDescriptor {
-        label: Some("Particles 3D Instance Buffer"),
-        contents: bytemuck::cast_slice(&p3),
-        usage: BufferUsages::VERTEX,
-    });
-    (b2, p2.len() as u32, b3, p3.len() as u32)
+    (buf, data.len() as u32)
 }
 
 fn create_offscreen_targets(
@@ -770,6 +777,7 @@ fn create_offscreen_targets(
             label: Some(label),
             contents: bytemuck::bytes_of(&BloomParams {
                 info,
+                tile_rect: [0.0, 0.0, 1.0, 1.0],
                 rects: [[0.0; 4]; 4],
             }),
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,

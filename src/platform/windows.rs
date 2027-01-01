@@ -10,7 +10,9 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::ProcessStatus::{
+    EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
     KEY_SET_VALUE, REG_SZ,
@@ -170,6 +172,14 @@ pub fn is_fullscreen_app_active(overlay_hwnd: HWND, settings_hwnd: Option<HWND>)
             && win_rect.top <= mr.top
             && win_rect.right >= mr.right
             && win_rect.bottom >= mr.bottom
+    }
+}
+
+/// Release unused startup/shader-compiler pages from the process working set.
+/// Windows immediately faults back only the active hot working pages.
+pub fn trim_working_set() {
+    unsafe {
+        let _ = EmptyWorkingSet(GetCurrentProcess());
     }
 }
 

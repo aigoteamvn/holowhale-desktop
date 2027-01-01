@@ -50,9 +50,9 @@ pub enum ParticleDensity {
 impl ParticleDensity {
     pub fn particle_count(self) -> usize {
         match self {
-            ParticleDensity::Low => 3_500,
-            ParticleDensity::Medium => 8_000,
-            ParticleDensity::High => 18_000,
+            ParticleDensity::Low => 2_000,
+            ParticleDensity::Medium => 5_000,
+            ParticleDensity::High => 12_000,
         }
     }
 }
@@ -485,9 +485,9 @@ unsafe fn populate_controls(
         255,
         ID_DENSITY_COMBO,
         &[
-            "Low (3,500 particles)".to_string(),
-            "Medium (8,000 particles)".to_string(),
-            "High (18,000 particles)".to_string(),
+            "Low (2,000 particles)".to_string(),
+            "Medium (5,000 particles)".to_string(),
+            "High (12,000 particles)".to_string(),
         ],
         match settings.particle_density {
             ParticleDensity::Low => 0,

@@ -210,6 +210,16 @@ impl OverlayWindow {
         }
     }
 
+    /// Translate the compact DirectComposition visual inside the virtual-desktop
+    /// overlay HWND using hardware DWM composition (zero window moves, zero flicker).
+    pub fn set_visual_offset(&self, x: f32, y: f32) {
+        unsafe {
+            let _ = self.dcomp_visual.SetOffsetX2(x);
+            let _ = self.dcomp_visual.SetOffsetY2(y);
+            let _ = self.dcomp_device.Commit();
+        }
+    }
+
     /// Reposition and resize the overlay to match updated monitor bounds.
     pub fn set_bounds(&mut self, bounds: VirtualBounds) {
         if self.bounds == bounds {

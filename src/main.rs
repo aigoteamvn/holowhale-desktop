@@ -131,8 +131,8 @@ fn main() -> ExitCode {
 
 fn capture_mode_screenshots(out_dir: &PathBuf) -> Result<(), String> {
     let layout = DisplayLayout::detect("All");
-    let w = (layout.bounds.width as u32).min(2560);
-    let h = ((w as f32 / layout.bounds.aspect()).round() as u32).max(540);
+    let w = 1280u32;
+    let h = 640u32;
     info!(
         "Capturing headless DX12 renders at {}x{} (virtual layout {}x{}, {} monitor(s))",
         w,
@@ -142,7 +142,7 @@ fn capture_mode_screenshots(out_dir: &PathBuf) -> Result<(), String> {
         layout.monitors.len()
     );
 
-    let renderer = Renderer::new_headless(w, h, ParticleDensity::High)?;
+    let mut renderer = Renderer::new_headless(w, h, AnimationMode::ModeA, ParticleDensity::High)?;
     let mut swimming = SwimmingController::new();
 
     for (mode, tag) in [

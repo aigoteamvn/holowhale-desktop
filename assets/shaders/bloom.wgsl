@@ -4,6 +4,8 @@
 struct BloomParams {
     /// xy = texel_size * direction, z = glow_intensity (0..1), w = active_rect_count (0 = unmasked)
     info: vec4<f32>,
+    /// Normalized `[tile_u0, tile_v0, tile_uw, tile_vh]` inside the virtual desktop bounds
+    tile_rect: vec4<f32>,
     /// Up to 4 normalized `[u0, v0, u1, v1]` selected monitor rects for non-adjacent masking
     rects: array<vec4<f32>, 4>,
 };
@@ -57,7 +59,7 @@ fn fs_downsample(in: FsIn) -> @location(0) vec4<f32> {
     acc += textureSample(src_tex, src_sampler, in.uv + vec2<f32>( off.x,  off.y)) * 0.0625;
 
     let lum = max(acc.r, max(acc.g, acc.b));
-    let knee = smoothstep(0.28, 1.10, lum);
+    let knee = smoothstep(0.18, 0.78, lum);
     return vec4<f32>(acc.rgb * knee, acc.a * knee);
 }
 
@@ -79,11 +81,12 @@ fn fs_blur(in: FsIn) -> @location(0) vec4<f32> {
 fn fs_composite(in: FsIn) -> @location(0) vec4<f32> {
     let rect_count = u32(bloom.info.w + 0.5);
     if (rect_count > 0u) {
+        let virt_uv = bloom.tile_rect.xy + in.uv * bloom.tile_rect.zw;
         var inside = false;
         for (var i = 0u; i < 4u; i = i + 1u) {
             if (i < rect_count) {
                 let r = bloom.rects[i];
-                if (in.uv.x >= r.x && in.uv.x <= r.z && in.uv.y >= r.y && in.uv.y <= r.w) {
+                if (virt_uv.x >= r.x && virt_uv.x <= r.z && virt_uv.y >= r.y && virt_uv.y <= r.w) {
                     inside = true;
                 }
             }
@@ -94,9 +97,9 @@ fn fs_composite(in: FsIn) -> @location(0) vec4<f32> {
     }
 
     let scene = textureSample(src_tex, src_sampler, in.uv);
-    let glow = textureSample(bloom_tex, src_sampler, in.uv);
+    let glow = select(vec4<f32>(0.0), textureSample(bloom_tex, src_sampler, in.uv), bloom.info.z > 0.001);
 
-    let glow_strength = bloom.info.z * 0.72;
+    let glow_strength = bloom.info.z * 0.95;
     let hdr = max(scene.rgb, vec3<f32>(0.0)) + max(glow.rgb, vec3<f32>(0.0)) * glow_strength;
 
     // Luminance-preserving Reinhard shoulder keeps vivid cyan & turquoise hues instead of

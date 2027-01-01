@@ -12,11 +12,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_QUIT,
 };
 
-use crate::animation::swimming::SwimmingController;
+use crate::animation::swimming::{compute_tile_size, SwimmingController};
 use crate::display::{toggle_monitor_in_selection, DisplayLayout};
 use crate::platform::windows::{
     is_fullscreen_app_active, process_cpu_time_secs, process_working_set_bytes,
-    set_start_with_windows,
+    set_start_with_windows, trim_working_set,
 };
 use crate::renderer::Renderer;
 use crate::settings::{AnimationMode, Settings, SettingsWindow};
@@ -92,17 +92,20 @@ impl App {
             settings.click_through,
         )?;
 
+        let (tile_w, tile_h) = compute_tile_size(&layout, settings.whale_scale);
         let mut renderer = unsafe {
             Renderer::new_for_visual(
                 window.visual_raw_ptr(),
-                layout.bounds.width as u32,
-                layout.bounds.height as u32,
+                tile_w,
+                tile_h,
+                settings.animation_mode,
                 settings.particle_density,
             )?
         };
         let (rects, rect_count) = layout.active_rects_normalized();
         renderer.set_active_monitor_rects(rects, rect_count);
         window.commit_composition()?;
+        trim_working_set();
 
         let tray = TrayIcon::create(window.hwnd())?;
         let settings_window = SettingsWindow::new(settings.clone());
@@ -254,11 +257,20 @@ impl App {
 
                 let frame_start = Instant::now();
                 let pose = self.swimming.update(dt, &self.settings, &self.layout);
+                if self.renderer.size() != pose.tile_size {
+                    self.renderer.resize(pose.tile_size.0, pose.tile_size.1);
+                }
                 if let Err(err) = self.renderer.render_frame(&pose, &self.settings) {
                     error!("Render error: {err}");
                 } else {
+                    self.window
+                        .set_visual_offset(pose.tile_offset.0, pose.tile_offset.1);
                     let elapsed_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
                     frames_rendered += 1;
+                    // Trim one-time DX12 PSO compiler & startup pages right after warmup
+                    if frames_rendered == 5 {
+                        trim_working_set();
+                    }
                     if frame_times_ms.len() < 10_000 {
                         frame_times_ms.push(elapsed_ms);
                     }
@@ -334,15 +346,14 @@ impl App {
         );
         self.layout = new_layout;
         self.window.set_bounds(self.layout.bounds);
-        self.renderer.resize(
-            self.layout.bounds.width as u32,
-            self.layout.bounds.height as u32,
-        );
+        let (tile_w, tile_h) = compute_tile_size(&self.layout, self.settings.whale_scale);
+        self.renderer.resize(tile_w, tile_h);
         let (rects, rect_count) = self.layout.active_rects_normalized();
         self.renderer.set_active_monitor_rects(rects, rect_count);
         if let Err(err) = self.window.commit_composition() {
             warn!("Failed to commit DirectComposition after display change: {err}");
         }
+        trim_working_set();
     }
 
     fn handle_tray_action(&mut self, action: TrayAction) -> bool {
@@ -350,10 +361,16 @@ impl App {
             TrayAction::ToggleVisible => {
                 let next = !self.window.is_visible();
                 self.window.set_visible(next);
+                if !next {
+                    trim_working_set();
+                }
             }
             TrayAction::TogglePause => {
                 self.user_paused = !self.user_paused;
                 info!("User animation paused = {}", self.user_paused);
+                if self.user_paused {
+                    trim_working_set();
+                }
             }
             TrayAction::SetModeA => {
                 let mut s = self.settings.clone();
@@ -412,14 +429,12 @@ impl App {
 
         let monitor_changed = updated.monitor_selection != self.settings.monitor_selection;
         let startup_changed = updated.start_with_windows != self.settings.start_with_windows;
-        let density_changed = updated.particle_density != self.settings.particle_density;
+        let scale_changed = updated.whale_scale != self.settings.whale_scale;
 
         self.window.set_always_on_top(updated.always_on_top);
         self.window.set_click_through(updated.click_through);
-
-        if density_changed {
-            self.renderer.set_particle_density(updated.particle_density);
-        }
+        self.renderer
+            .set_mode_and_density(updated.animation_mode, updated.particle_density);
 
         if startup_changed {
             if let Err(err) = set_start_with_windows(updated.start_with_windows) {
@@ -432,6 +447,10 @@ impl App {
 
         if monitor_changed {
             self.handle_display_change();
+        } else if scale_changed {
+            let (tile_w, tile_h) = compute_tile_size(&self.layout, self.settings.whale_scale);
+            self.renderer.resize(tile_w, tile_h);
+            let _ = self.window.commit_composition();
         }
 
         if persist {

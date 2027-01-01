@@ -15,7 +15,7 @@ use wgpu::{
 use crate::renderer::particles::{ParticleInstance, QuadVertex};
 use crate::renderer::whale_3d::{LineVertex, MeshVertex};
 
-pub const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+pub const HDR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
 const WHALE_MESH_WGSL: &str = include_str!("../../assets/shaders/whale_mesh.wgsl");
 const SKELETON_WGSL: &str = include_str!("../../assets/shaders/skeleton.wgsl");
