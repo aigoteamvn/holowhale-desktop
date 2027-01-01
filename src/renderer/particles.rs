@@ -1,11 +1,12 @@
-//! Reusable GPU-instanced bioluminescent particle engine.
+//! Reusable GPU-instanced starfield & dissolving-wake particle engine.
 //!
-//! Generates thousands of luminous particles with full physical & visual
-//! attributes (`position`, `velocity`, `lifetime`, `size`, `opacity`, `color`,
-//! `glow_intensity`, `phase`) uploaded once per preset and animated completely
-//! on the GPU via `particles.wgsl`.
+//! Matches the reference aesthetic:
+//! - Thousands of crisp tiny ice-white, periwinkle-blue, and turquoise pinpoint
+//!   stars carpeting the sleek whale body, dorsal ridge, jaw, and long flippers
+//! - Dramatic billowing S-wave stardust cloud dissolving organically off the
+//!   tail flukes with clean transparency (no hazy background fog)
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -45,78 +46,78 @@ pub struct ParticleInstance {
     pub meta: [f32; 4],
 }
 
-/// Generate Mode A (2D side-view) luminous particle cloud, wake trails, and
-/// ambient floating stardust for the selected density preset.
+/// Generate Mode A (2D side-view) starfield body particles and billowing tail
+/// dispersion cloud matching the reference image.
 pub fn build_particles_2d(density: ParticleDensity) -> Vec<ParticleInstance> {
     let total = density.particle_count();
     let surface_n = (total * 56) / 100;
-    let trail_n = (total * 34) / 100;
+    let trail_n = (total * 40) / 100;
     let ambient_n = total.saturating_sub(surface_n + trail_n);
 
     let mut out = Vec::with_capacity(total);
     let mut rng = FastRng::new(0x484F_4C4F_5748_414C);
 
-    // 1. Body, Skeleton, Flipper & Fluke Surface Particles (kind = 0.0)
-    for i in 0..surface_n {
+    // 1. Crisp Starfield Body, Luminous Jaw & Flipper Particles (kind = 0.0)
+    for _ in 0..surface_n {
         let pick = rng.next_f32();
-        let (pos, vel, part_id, t, is_highlight) = if pick < 0.72 {
-            // Whale body & ribcage surface (concentrated along dorsal/ventral glowing edges)
-            let t = rng.next_f32().powf(0.88) * 0.90;
+        let (pos, vel, part_id, t, is_cyan) = if pick < 0.76 {
+            let t = rng.next_f32().powf(0.84) * 0.90;
             let p = whale_profile(t);
-            let edge_bias = if rng.next_f32() < 0.48 {
-                let sgn = if rng.next_f32() < 0.55 { 1.0 } else { -1.0 };
-                sgn * (0.72 + 0.28 * rng.next_f32())
+            let edge_bias = if rng.next_f32() < 0.42 {
+                let sgn = if rng.next_f32() < 0.50 { 1.0 } else { -1.0 };
+                sgn * rng.range(0.75, 1.0)
             } else {
                 rng.range(-1.0, 1.0)
             };
             let y_mid = 0.5 * (p.y_top + p.y_bot);
             let y_rad = 0.5 * (p.y_top - p.y_bot);
             let y = y_mid + edge_bias * y_rad;
-            let z = rng.range(-0.04, 0.07);
-            let hi = edge_bias.abs() > 0.85 || (y - p.spine_y).abs() < 0.025;
+            let z = rng.range(-0.03, 0.05);
+            // Bright turquoise-cyan concentrated along ventral jaw & throat!
+            let is_jaw_cyan = t < 0.46 && edge_bias < -0.58;
             (
                 [p.x, y, z],
-                [rng.range(-0.4, 0.4), edge_bias, rng.range(-0.3, 0.3)],
+                [rng.range(-0.3, 0.3), edge_bias * 0.5, rng.range(-0.2, 0.2)],
                 0.0,
                 t,
-                hi,
+                is_jaw_cyan,
             )
-        } else if pick < 0.87 {
-            // Pectoral flipper bioluminescent particles
-            let is_back = rng.next_f32() < 0.28;
+        } else if pick < 0.90 {
+            // Swept humpback pectoral flipper particles
+            let is_back = rng.next_f32() < 0.20;
             let u = rng.next_f32();
-            let v = if rng.next_f32() < 0.5 {
-                (if rng.next_f32() < 0.5 { 1.0 } else { -1.0 }) * rng.range(0.7, 1.0)
+            let v = if rng.next_f32() < 0.52 {
+                (if rng.next_f32() < 0.5 { 1.0 } else { -1.0 }) * rng.range(0.72, 1.0)
             } else {
                 rng.range(-1.0, 1.0)
             };
             let pt = fin_2d_point(u, v, is_back);
             (
                 pt.to_array(),
-                [rng.range(-0.3, 0.3), rng.range(-0.4, 0.4), 0.2],
+                [rng.range(-0.2, 0.2), rng.range(-0.3, 0.3), 0.1],
                 if is_back { -1.0 } else { 1.0 },
-                0.35 + u * 0.12,
-                u > 0.72 || v.abs() > 0.85,
+                0.32 + u * 0.14,
+                v > 0.72 && !is_back,
             )
         } else {
-            // Tail flukes glowing particles
+            // Arched tail fluke stars
             let s = rng.range(-1.0, 1.0);
             let c = rng.range(-1.0, 1.0);
             let pt = fluke_2d_point(s, c);
             (
                 pt.to_array(),
-                [rng.range(-0.3, 0.3), s * 0.5, 0.1],
+                [rng.range(-0.2, 0.2), s * 0.4, 0.1],
                 0.0,
                 0.92,
-                s.abs() > 0.70 || c.abs() > 0.75,
+                false,
             )
         };
 
-        let color = sample_biolum_color(&mut rng, is_highlight && (i % 3 == 0));
-        let size = if is_highlight {
-            rng.range(0.007, 0.015)
+        let color = sample_biolum_color(&mut rng, is_cyan);
+        let size = if is_cyan {
+            rng.range(0.0055, 0.0115)
         } else {
-            rng.range(0.004, 0.010)
+            rng.range(0.0038, 0.0092)
         };
 
         out.push(ParticleInstance {
@@ -126,82 +127,77 @@ pub fn build_particles_2d(density: ParticleDensity) -> Vec<ParticleInstance> {
             props: [
                 rng.range(1.6, 3.6),
                 size,
-                rng.range(0.32, 0.75),
-                if is_highlight { rng.range(1.1, 1.8) } else { rng.range(0.55, 1.05) },
+                rng.range(0.45, 0.96),
+                if is_cyan { rng.range(1.25, 1.85) } else { rng.range(0.80, 1.45) },
             ],
             meta: [rng.next_f32(), 0.0, part_id, t],
         });
     }
 
-    // 2. Streaming Wake, Fin-Tip & Dorsal Trails (kind = 1.0)
+    // 2. Dramatic Dissolving Tail Nebula & Swirling Ribbon Wake (kind = 1.0)
+    // Concentrated right behind the tail flukes in curved upper & lower swirling stardust ribbons!
     for _ in 0..trail_n {
         let pick = rng.next_f32();
-        let (pos, vel, part_id, t) = if pick < 0.52 {
-            // Tail fluke trailing wake stream
+        let (pos, vel, part_id, t) = if pick < 0.82 {
+            // Swirling twin-eddy tail dispersion cloud (matches the iconic dissolving wake in reference)
             let s = rng.range(-1.0, 1.0);
-            let pt = fluke_2d_point(s, rng.range(-1.0, -0.35));
+            let pt = fluke_2d_point(s, rng.range(-1.0, -0.25));
+            // Upper eddy curls slightly upward, lower stream billows downward in an S-ribbon
+            let ribbon_y = if rng.next_f32() < 0.58 {
+                rng.range(-0.55, -0.05) // dramatic sweeping lower stardust ribbon
+            } else {
+                rng.range(0.04, 0.36)   // crisp upper fluke plume
+            };
             (
                 pt.to_array(),
-                [-1.0, s * rng.range(0.05, 0.45), rng.range(-0.1, 0.1)],
+                [-1.0, ribbon_y, rng.range(-0.12, 0.12)],
                 0.0,
                 0.95,
             )
-        } else if pick < 0.78 {
-            // Pectoral flipper trailing silk stream
+        } else {
+            // Delicate stardust shedding from the long pectoral flipper trailing edge
             let u = rng.range(0.35, 1.0);
             let pt = fin_2d_point(u, rng.range(-1.0, -0.5), false);
             (
                 pt.to_array(),
-                [-0.85, rng.range(-0.25, 0.25), rng.range(-0.1, 0.1)],
+                [-0.65, rng.range(-0.18, 0.12), 0.0],
                 1.0,
                 0.42,
             )
-        } else {
-            // Dorsal & body streamline shedding particles
-            let t = rng.range(0.18, 0.85);
-            let p = whale_profile(t);
-            let top = rng.next_f32() < 0.62;
-            let y = if top { p.y_top } else { p.y_bot };
-            (
-                [p.x, y, rng.range(-0.02, 0.04)],
-                [-0.75, if top { rng.range(0.02, 0.25) } else { rng.range(-0.25, -0.02) }, 0.0],
-                0.0,
-                t,
-            )
         };
 
-        let is_hi = rng.next_f32() < 0.18;
+        let is_cyan = rng.next_f32() < 0.12;
         out.push(ParticleInstance {
             position: pos,
             velocity: vel,
-            color: sample_biolum_color(&mut rng, is_hi),
+            color: sample_biolum_color(&mut rng, is_cyan),
             props: [
-                rng.range(1.4, 3.4),
-                rng.range(0.005, 0.014),
-                rng.range(0.35, 0.80),
-                rng.range(0.9, 1.65),
+                rng.range(1.3, 2.9),
+                rng.range(0.0040, 0.0105),
+                rng.range(0.42, 0.92),
+                rng.range(0.95, 1.60),
             ],
             meta: [rng.next_f32(), 1.0, part_id, t],
         });
     }
 
-    // 3. Subtle Floating Bioluminescent Aura Stardust (kind = 2.0)
+    // 3. Sparse Crisp Distant Starlight Specks (kind = 2.0 — kept clean & subtle)
     for _ in 0..ambient_n {
         let pos = [
-            rng.range(-2.4, 1.5),
-            rng.range(-0.85, 0.85),
-            rng.range(-0.15, 0.15),
+            rng.range(-2.0, 1.3),
+            rng.range(-0.65, 0.65),
+            rng.range(-0.12, 0.12),
         ];
-        let is_hi = rng.next_f32() < 0.15;
+        let is_cyan = rng.next_f32() < 0.12;
         out.push(ParticleInstance {
             position: pos,
-            velocity: [rng.range(-0.2, 0.2), rng.range(-0.2, 0.2), 0.0],
-            color: sample_biolum_color(&mut rng, is_hi),
+            velocity: [rng.range(-0.12, 0.12), rng.range(-0.12, 0.12), 0.0],
+            color: sample_biolum_color(&mut rng, is_cyan),
             props: [
-                rng.range(2.5, 5.5),
-                rng.range(0.006, 0.016),
-                rng.range(0.22, 0.58),
-                rng.range(0.8, 1.5),
+                rng.range(2.8, 5.5),
+                rng.range(0.0038, 0.0085),
+                rng.range(0.28, 0.68),
+                rng.range(0.85, 1.35),
             ],
             meta: [rng.next_f32(), 2.0, 0.0, 0.5],
         });
@@ -210,48 +206,47 @@ pub fn build_particles_2d(density: ParticleDensity) -> Vec<ParticleInstance> {
     out
 }
 
-/// Generate Mode B (3D volumetric) luminous surface particles, 3D wake trails,
-/// and 3D ambient floating stardust for the selected density preset.
+/// Generate Mode B (3D volumetric) starfield surface particles and 3D swirling
+/// tail dispersion nebula.
 pub fn build_particles_3d(density: ParticleDensity) -> Vec<ParticleInstance> {
     let total = density.particle_count();
-    let surface_n = (total * 58) / 100;
-    let trail_n = (total * 32) / 100;
+    let surface_n = (total * 56) / 100;
+    let trail_n = (total * 40) / 100;
     let ambient_n = total.saturating_sub(surface_n + trail_n);
 
     let mut out = Vec::with_capacity(total);
     let mut rng = FastRng::new(0x3344_5748_414C_4533);
 
-    // 1. 3D Volumetric Body, Ribs, Flippers & Flukes Surface Particles (kind = 0.0)
-    for i in 0..surface_n {
+    // 1. 3D Starfield Whale Surface Particles (kind = 0.0)
+    for _ in 0..surface_n {
         let pick = rng.next_f32();
-        let (pos, vel, part_id, t, is_highlight) = if pick < 0.68 {
-            let t = rng.next_f32().powf(0.90) * 0.90;
+        let (pos, vel, part_id, t, is_cyan) = if pick < 0.72 {
+            let t = rng.next_f32().powf(0.86) * 0.90;
             let p = whale_profile(t);
             let theta = rng.range(0.0, TAU);
             let y_mid = 0.5 * (p.y_top + p.y_bot);
             let y_rad = 0.5 * (p.y_top - p.y_bot);
-            // Place most particles right on the holographic skin shell, plus a soft ribcage cluster
-            let radial = if rng.next_f32() < 0.80 {
-                rng.range(0.96, 1.03)
+            let radial = if rng.next_f32() < 0.86 {
+                rng.range(0.97, 1.02)
             } else {
-                rng.range(0.65, 0.86)
+                rng.range(0.70, 0.88)
             };
             let ny = theta.sin();
             let nz = theta.cos();
             let pos = [p.x, y_mid + ny * y_rad * radial, nz * p.z_half * radial];
-            let hi = ny > 0.72 || radial < 0.85;
-            (pos, [0.0, ny, nz], 0.0, t, hi)
-        } else if pick < 0.85 {
+            let is_jaw_cyan = t < 0.46 && ny < -0.55;
+            (pos, [0.0, ny, nz], 0.0, t, is_jaw_cyan)
+        } else if pick < 0.88 {
             let side = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
             let u = rng.next_f32();
             let v = rng.range(-1.0, 1.0);
             let pt = pectoral_fin_point(u, v, side);
             (
                 pt.to_array(),
-                [0.0, rng.range(-0.3, 0.3), side * 0.5],
+                [0.0, rng.range(-0.2, 0.2), side * 0.4],
                 side,
-                0.35 + u * 0.14,
-                u > 0.68 || v.abs() > 0.8,
+                0.32 + u * 0.14,
+                v > 0.72,
             )
         } else {
             let s = rng.range(-1.0, 1.0);
@@ -259,18 +254,18 @@ pub fn build_particles_3d(density: ParticleDensity) -> Vec<ParticleInstance> {
             let pt = tail_fluke_point(s, c);
             (
                 pt.to_array(),
-                [0.0, rng.range(-0.2, 0.2), s * 0.5],
+                [0.0, rng.range(-0.2, 0.2), s * 0.4],
                 0.0,
                 0.92,
-                s.abs() > 0.68 || c.abs() > 0.75,
+                false,
             )
         };
 
-        let color = sample_biolum_color(&mut rng, is_highlight && (i % 3 == 0));
-        let size = if is_highlight {
-            rng.range(0.007, 0.016)
+        let color = sample_biolum_color(&mut rng, is_cyan);
+        let size = if is_cyan {
+            rng.range(0.006, 0.0125)
         } else {
-            rng.range(0.004, 0.011)
+            rng.range(0.0042, 0.0098)
         };
 
         out.push(ParticleInstance {
@@ -280,85 +275,77 @@ pub fn build_particles_3d(density: ParticleDensity) -> Vec<ParticleInstance> {
             props: [
                 rng.range(1.6, 3.6),
                 size,
-                rng.range(0.32, 0.74),
-                if is_highlight { rng.range(1.1, 1.8) } else { rng.range(0.55, 1.05) },
+                rng.range(0.45, 0.94),
+                if is_cyan { rng.range(1.25, 1.85) } else { rng.range(0.80, 1.45) },
             ],
             meta: [rng.next_f32(), 0.0, part_id, t],
         });
     }
 
-    // 2. 3D Streaming Wake & Wingtip Vortices (kind = 1.0)
+    // 2. 3D Swirling Tail Dispersion Cloud & Wingtip Vortices (kind = 1.0)
     for _ in 0..trail_n {
         let pick = rng.next_f32();
-        let (pos, vel, part_id, t) = if pick < 0.54 {
+        let (pos, vel, part_id, t) = if pick < 0.80 {
             let s = rng.range(-1.0, 1.0);
-            let pt = tail_fluke_point(s, rng.range(-1.0, -0.4));
+            let pt = tail_fluke_point(s, rng.range(-1.0, -0.3));
+            let ribbon_y = if rng.next_f32() < 0.56 {
+                rng.range(-0.52, -0.04)
+            } else {
+                rng.range(0.04, 0.34)
+            };
             (
                 pt.to_array(),
-                [-1.0, rng.range(-0.28, 0.28), s * rng.range(0.1, 0.45)],
+                [-1.0, ribbon_y, s * rng.range(0.15, 0.48)],
                 0.0,
                 0.95,
             )
-        } else if pick < 0.80 {
+        } else {
             let side = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
             let u = rng.range(0.45, 1.0);
             let pt = pectoral_fin_point(u, rng.range(-1.0, -0.45), side);
             (
                 pt.to_array(),
-                [-0.85, rng.range(-0.25, 0.25), side * rng.range(0.15, 0.45)],
+                [-0.75, rng.range(-0.22, 0.16), side * rng.range(0.12, 0.38)],
                 side,
                 0.42,
             )
-        } else {
-            let t = rng.range(0.20, 0.82);
-            let p = whale_profile(t);
-            let theta = rng.range(0.0, TAU);
-            let y_mid = 0.5 * (p.y_top + p.y_bot);
-            let y_rad = 0.5 * (p.y_top - p.y_bot);
-            let pos = [p.x, y_mid + theta.sin() * y_rad, theta.cos() * p.z_half];
-            (
-                pos,
-                [-0.75, theta.sin() * 0.25, theta.cos() * 0.25],
-                0.0,
-                t,
-            )
         };
 
-        let is_hi = rng.next_f32() < 0.20;
+        let is_cyan = rng.next_f32() < 0.14;
         out.push(ParticleInstance {
             position: pos,
             velocity: vel,
-            color: sample_biolum_color(&mut rng, is_hi),
+            color: sample_biolum_color(&mut rng, is_cyan),
             props: [
-                rng.range(1.4, 3.2),
-                rng.range(0.005, 0.014),
-                rng.range(0.34, 0.78),
-                rng.range(0.9, 1.65),
+                rng.range(1.3, 2.9),
+                rng.range(0.0044, 0.0110),
+                rng.range(0.42, 0.90),
+                rng.range(0.95, 1.60),
             ],
             meta: [rng.next_f32(), 1.0, part_id, t],
         });
     }
 
-    // 3. 3D Floating Aura Stardust (kind = 2.0)
+    // 3. Sparse 3D Starlight Specks (kind = 2.0)
     for _ in 0..ambient_n {
-        let r = rng.range(0.55, 2.1);
+        let r = rng.range(0.55, 1.85);
         let theta = rng.range(0.0, TAU);
-        let phi = rng.range(-PI * 0.45, PI * 0.45);
+        let phi = rng.range(-1.1, 1.1);
         let pos = [
-            r * phi.cos() * theta.cos() - 0.35,
-            r * phi.sin() * 0.65,
-            r * phi.cos() * theta.sin() * 0.75,
+            r * phi.cos() * theta.cos() - 0.30,
+            r * phi.sin() * 0.55,
+            r * phi.cos() * theta.sin() * 0.65,
         ];
-        let is_hi = rng.next_f32() < 0.15;
+        let is_cyan = rng.next_f32() < 0.12;
         out.push(ParticleInstance {
             position: pos,
-            velocity: [rng.range(-0.15, 0.15), rng.range(-0.15, 0.15), rng.range(-0.15, 0.15)],
-            color: sample_biolum_color(&mut rng, is_hi),
+            velocity: [rng.range(-0.12, 0.12), rng.range(-0.12, 0.12), rng.range(-0.12, 0.12)],
+            color: sample_biolum_color(&mut rng, is_cyan),
             props: [
-                rng.range(2.5, 5.5),
-                rng.range(0.006, 0.016),
-                rng.range(0.22, 0.56),
-                rng.range(0.85, 1.5),
+                rng.range(2.8, 5.5),
+                rng.range(0.0040, 0.0090),
+                rng.range(0.28, 0.65),
+                rng.range(0.85, 1.35),
             ],
             meta: [rng.next_f32(), 2.0, 0.0, 0.5],
         });

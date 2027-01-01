@@ -89,27 +89,28 @@ fn vs_main(quad: QuadVertex, inst: ParticleInstance) -> ParticleOut {
         alpha *= wave_pulse;
         size *= 0.85 + 0.35 * wave_pulse;
     } else if (kind < 1.5) {
-        // Kind 1: Streaming wake & fin-tip particle trails
+        // Kind 1: Swirling S-wave stardust cloud dissolving organically off the tail flukes
         let age = fract(time / lifetime + phase);
-        // Evaluate emitter position slightly lagged in swim phase so trail undulates like a real wake
-        let emit_swim_phase = swim_phase - age * 2.4;
-        let emit_fin_phase = fin_phase - age * 1.6;
+        let emit_swim_phase = swim_phase - age * 2.2;
+        let emit_fin_phase = fin_phase - age * 1.5;
         let emit_local = deform_whale_point(inst.position, part_id, emit_swim_phase, emit_fin_phase);
 
-        // Drift backward in whale-local space (-X) with organic curl turbulence
-        let trail_len = 0.95 + 0.65 * inst.props.x;
+        let trail_len = 0.78 + 0.58 * inst.props.x;
+        // Billowing S-curve wake eddy fanning smoothly behind the tail
+        let fan = pow(age, 1.15);
+        let wave_s = sin(age * 6.2 + phase * 10.0 - time * 1.1) * 0.11 * fan;
         let swirl = vec3<f32>(
             -age * trail_len,
-            sin(age * 7.0 + phase * 18.0 + time * 1.4) * 0.08 * age + inst.velocity.y * age * 0.45,
-            cos(age * 6.2 + phase * 13.0 + time * 1.1) * 0.08 * age + inst.velocity.z * age * 0.45
+            wave_s + inst.velocity.y * fan * 0.72,
+            cos(age * 5.4 + phase * 12.0 + time * 0.9) * 0.08 * fan + inst.velocity.z * fan * 0.55
         );
         let world4 = u.model * vec4<f32>(emit_local + swirl, 1.0);
         world_pos = world4.xyz;
 
-        let fade_in = smoothstep(0.0, 0.08, age);
-        let fade_out = pow(1.0 - age, 1.65);
+        let fade_in = smoothstep(0.0, 0.06, age);
+        let fade_out = pow(1.0 - age, 1.45);
         alpha *= fade_in * fade_out;
-        size *= (0.45 + 0.95 * (1.0 - age));
+        size *= (0.55 + 0.70 * (1.0 - age));
     } else {
         // Kind 2: Subtle floating bioluminescent stardust in the whale's aura
         let drift = vec3<f32>(
@@ -151,13 +152,13 @@ fn fs_main(in: ParticleOut) -> @location(0) vec4<f32> {
         discard;
     }
     let r = sqrt(r2);
-    // Crisp luminous pinpoint core + delicate cyan aura (avoids over-blooming the ribcage)
-    let core = exp(-r2 * 14.0);
-    let halo = pow(1.0 - r, 2.8) * 0.36;
+    // Razor-sharp pinpoint starlight core + delicate micro-glint (no blurry fog!)
+    let core = exp(-r2 * 22.0);
+    let halo = pow(1.0 - r, 3.6) * 0.24;
     let shape = core + halo;
 
-    let col = mix(in.color, vec3<f32>(0.78, 0.99, 1.0), core * 0.45);
-    let alpha = clamp(shape * in.alpha * 0.72, 0.0, 0.95);
-    let hdr_rgb = col * shape * in.alpha * in.glow * 0.45;
+    let col = mix(in.color, vec3<f32>(0.92, 0.97, 1.0), core * 0.55);
+    let alpha = clamp(shape * in.alpha * 0.88, 0.0, 0.98);
+    let hdr_rgb = col * shape * in.alpha * in.glow * 0.68;
     return vec4<f32>(hdr_rgb, alpha);
 }

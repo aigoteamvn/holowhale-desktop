@@ -1,6 +1,6 @@
 [package]
 name = "holowhale"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Lightweight native Windows holographic bioluminescent whale desktop overlay"
 license = "MIT"

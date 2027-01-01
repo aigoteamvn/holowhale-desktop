@@ -235,7 +235,7 @@ fn run_benchmark_suite(secs_per_case: f64, config_path: PathBuf) -> Result<(), S
 
 fn print_help() {
     println!(
-        "HoloWhale Desktop v1.0.0\n\
+        "HoloWhale Desktop v1.1.0\n\
          Usage: HoloWhale.exe [OPTIONS]\n\n\
          Options:\n\
          \t--mode <a|b>            Start in Mode A (2D side-view) or Mode B (3D swimming)\n\

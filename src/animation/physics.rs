@@ -34,26 +34,38 @@ impl FastRng {
     }
 }
 
-/// Holographic bioluminescent color palette matching cyan/turquoise particles
-/// and electric blue-white skeletal highlights.
-pub fn sample_biolum_color(rng: &mut FastRng, is_highlight: bool) -> [f32; 3] {
-    if is_highlight {
-        // Luminous blue-white core
+/// Holographic starfield palette: crisp ice-white sparks, periwinkle cobalt-blue
+/// stardust, and vivid turquoise-cyan highlights for the throat/jaw & edges.
+pub fn sample_biolum_color(rng: &mut FastRng, is_cyan_accent: bool) -> [f32; 3] {
+    if is_cyan_accent {
+        // Vivid luminous turquoise-cyan (ventral jaw, throat & bright accents)
         return [
-            rng.range(0.68, 0.92),
-            rng.range(0.94, 1.00),
-            rng.range(0.98, 1.00),
+            rng.range(0.05, 0.25),
+            rng.range(0.88, 1.00),
+            1.0,
         ];
     }
     let pick = rng.next_f32();
-    if pick < 0.45 {
-        // Bright cyan
-        [rng.range(0.05, 0.25), rng.range(0.84, 0.98), 1.0]
-    } else if pick < 0.78 {
-        // Bioluminescent turquoise
-        [rng.range(0.04, 0.20), rng.range(0.92, 1.00), rng.range(0.82, 0.96)]
+    if pick < 0.36 {
+        // Crisp starlight ice-white / pale blue
+        [
+            rng.range(0.76, 0.94),
+            rng.range(0.86, 0.97),
+            1.0,
+        ]
+    } else if pick < 0.72 {
+        // Ethereal periwinkle / electric cobalt blue
+        [
+            rng.range(0.28, 0.56),
+            rng.range(0.56, 0.80),
+            1.0,
+        ]
     } else {
-        // Deep electric neon blue
-        [rng.range(0.06, 0.22), rng.range(0.45, 0.72), 1.0]
+        // Deep neon sapphire-cyan
+        [
+            rng.range(0.08, 0.28),
+            rng.range(0.45, 0.78),
+            1.0,
+        ]
     }
 }

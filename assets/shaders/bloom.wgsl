@@ -59,7 +59,7 @@ fn fs_downsample(in: FsIn) -> @location(0) vec4<f32> {
     acc += textureSample(src_tex, src_sampler, in.uv + vec2<f32>( off.x,  off.y)) * 0.0625;
 
     let lum = max(acc.r, max(acc.g, acc.b));
-    let knee = smoothstep(0.18, 0.78, lum);
+    let knee = smoothstep(0.32, 0.90, lum);
     return vec4<f32>(acc.rgb * knee, acc.a * knee);
 }
 
@@ -99,7 +99,7 @@ fn fs_composite(in: FsIn) -> @location(0) vec4<f32> {
     let scene = textureSample(src_tex, src_sampler, in.uv);
     let glow = select(vec4<f32>(0.0), textureSample(bloom_tex, src_sampler, in.uv), bloom.info.z > 0.001);
 
-    let glow_strength = bloom.info.z * 0.95;
+    let glow_strength = bloom.info.z * 0.65;
     let hdr = max(scene.rgb, vec3<f32>(0.0)) + max(glow.rgb, vec3<f32>(0.0)) * glow_strength;
 
     // Luminance-preserving Reinhard shoulder keeps vivid cyan & turquoise hues instead of

@@ -80,28 +80,28 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let n = normalize(in.world_normal);
     let ndotv = abs(dot(n, view_dir));
 
-    // Sharp holographic Fresnel edge glow so interior remains translucent for ribs/spine
-    let fresnel = pow(1.0 - clamp(ndotv, 0.0, 1.0), 2.15);
+    // Ultra-crisp Fresnel silhouette rim so interior stays crystal-clear & airy
+    // like starry dark glass (matching the ethereal reference look)
+    let fresnel = pow(1.0 - clamp(ndotv, 0.0, 1.0), 3.1);
 
-    // Flowing holographic scanlines and bioluminescent energy veins
     let t = in.attrib.x;
-    let flow = 0.5 + 0.5 * sin(t * 24.0 - u.anim.x * 4.2);
-    let scan = 0.5 + 0.5 * sin(in.local_pos.y * 55.0 + u.anim.x * 2.0);
-    let pulse = 0.78 + 0.22 * sin(u.anim.x * 2.3 - t * 5.5);
+    let pulse = 0.88 + 0.12 * sin(u.anim.x * 2.2 - t * 5.0);
 
-    let deep_blue = vec3<f32>(0.01, 0.20, 0.85);
-    let cyan = vec3<f32>(0.0, 0.85, 1.0);
-    let white_cyan = vec3<f32>(0.65, 0.98, 1.0);
+    // Hero turquoise-cyan under-glow specifically along the ventral jaw & throat (t < 0.48, y < 0)
+    let jaw_zone = (1.0 - smoothstep(0.18, 0.52, t)) * smoothstep(0.01, -0.10, in.local_pos.y);
 
-    var color = mix(deep_blue, cyan, fresnel * 0.88 + flow * 0.18);
-    color = mix(color, white_cyan, pow(fresnel, 3.2) * 0.72);
+    let deep_indigo = vec3<f32>(0.02, 0.10, 0.34);
+    let cobalt_rim = vec3<f32>(0.16, 0.52, 1.0);
+    let jaw_cyan = vec3<f32>(0.02, 0.96, 1.0);
 
-    // Subtle energy contour bands; keep interior low-intensity so glowing ribs & spine pop clearly
-    let band_boost = smoothstep(0.86, 1.0, flow) * 0.18 + smoothstep(0.92, 1.0, scan) * 0.08;
-    let glow_scale = 0.40 + u.anim.w * 0.65;
-    let hdr_rgb = (color * (0.14 + fresnel * 0.78 + band_boost)) * pulse * glow_scale * in.attrib.z;
+    var color = mix(deep_indigo, cobalt_rim, fresnel * 0.92);
+    color = mix(color, jaw_cyan, clamp(jaw_zone * (0.45 + fresnel * 1.15), 0.0, 1.0));
 
-    // Translucent holographic glass interior (0.05..0.12), luminous neon rim (up to 0.58)
-    let alpha = clamp((0.05 + fresnel * 0.46 + band_boost * 0.10) * in.attrib.z, 0.0, 0.62);
+    let glow_scale = 0.48 + u.anim.w * 0.62;
+    let rim_strength = 0.05 + fresnel * (0.72 + jaw_zone * 0.95);
+    let hdr_rgb = color * rim_strength * pulse * glow_scale * in.attrib.z;
+
+    // Whisper-sheer body interior (0.03), crisp glowing neon silhouette rim (up to 0.68 on jaw)
+    let alpha = clamp((0.03 + fresnel * (0.42 + jaw_zone * 0.38)) * in.attrib.z, 0.0, 0.72);
     return vec4<f32>(hdr_rgb * alpha, alpha);
 }
