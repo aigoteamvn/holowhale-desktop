@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Win32 trackbar `TBM_GETPOS` equals `WM_USER` (0x0400).
 const TBM_GETPOS: u32 = WM_USER;
 
-use crate::display::MonitorInfo;
+use crate::display::{format_monitor_selection, is_monitor_selected, MonitorInfo};
 use crate::platform::windows::to_wide;
 use crate::window::WM_APP_SETTINGS_CHANGED;
 
@@ -176,7 +176,7 @@ const ID_DENSITY_COMBO: i32 = 106;
 const ID_GLOW_SLIDER: i32 = 107;
 const ID_GLOW_VALUE: i32 = 108;
 const ID_FPS_COMBO: i32 = 109;
-const ID_MONITOR_COMBO: i32 = 110;
+const ID_MON_ALL_CHECK: i32 = 110;
 const ID_TOP_CHECK: i32 = 111;
 const ID_CLICK_CHECK: i32 = 112;
 const ID_STARTUP_CHECK: i32 = 113;
@@ -184,11 +184,13 @@ const ID_FULLSCREEN_CHECK: i32 = 114;
 const ID_BTN_APPLY: i32 = 115;
 const ID_BTN_RESET: i32 = 116;
 const ID_BTN_CLOSE: i32 = 117;
+const ID_MON_CHECK_BASE: i32 = 130; // 130..135 for up to 6 connected monitors
+const MAX_UI_MONITORS: usize = 6;
 
 struct SettingsDialogState {
     owner_hwnd: HWND,
     shared: Arc<Mutex<Settings>>,
-    monitor_ids: Vec<String>,
+    monitors: Vec<MonitorInfo>,
 }
 
 pub struct SettingsWindow {
@@ -256,15 +258,14 @@ impl SettingsWindow {
             };
             let _ = RegisterClassExW(&wc);
 
-            let mut monitor_ids = vec!["All".to_string()];
-            for m in monitors {
-                monitor_ids.push(m.device_name.clone());
-            }
+            let ui_monitors: Vec<MonitorInfo> =
+                monitors.iter().take(MAX_UI_MONITORS).cloned().collect();
+            let extra_mon_h = (ui_monitors.len() as i32) * 24;
 
             let state = Box::new(SettingsDialogState {
                 owner_hwnd,
                 shared: Arc::clone(&self.shared),
-                monitor_ids,
+                monitors: ui_monitors.clone(),
             });
             let state_ptr = Box::into_raw(state) as *const c_void;
 
@@ -275,16 +276,16 @@ impl SettingsWindow {
                 PCWSTR(title.as_ptr()),
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
                 160,
-                120,
-                460,
-                520,
+                100,
+                470,
+                510 + extra_mon_h,
                 None,
                 None,
                 hinstance,
                 Some(state_ptr),
             ) {
                 Ok(hwnd) => {
-                    populate_controls(hwnd, hinstance, current, monitors);
+                    populate_controls(hwnd, hinstance, current, &ui_monitors);
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     let _ = SetForegroundWindow(hwnd);
                     self.hwnd = Some(hwnd);
@@ -514,18 +515,32 @@ unsafe fn populate_controls(
     );
     y += row;
 
-    // 7. Monitor Selection
-    make_label(18, y, 140, "Monitor Selection:", 0);
-    let mut mon_labels = vec!["All Monitors (Continuous Virtual Desktop)".to_string()];
-    let mut selected_mon = 0usize;
-    for (idx, m) in monitors.iter().enumerate() {
-        mon_labels.push(m.display_label(idx));
-        if m.device_name.eq_ignore_ascii_case(&settings.monitor_selection) {
-            selected_mon = idx + 1;
-        }
+    // 7. Monitor Selection (All, or any subset of Monitor 1, 2, 3, ...)
+    make_label(18, y, 420, "Active Monitors (pick 1, 2, 3, any combination, or All):", 0);
+    y += 22;
+    let is_all = settings.monitor_selection.eq_ignore_ascii_case("All");
+    make_check(
+        26,
+        y,
+        405,
+        "All Monitors (Continuous Virtual Desktop)",
+        ID_MON_ALL_CHECK,
+        is_all,
+    );
+    y += 24;
+    for (idx, m) in monitors.iter().take(MAX_UI_MONITORS).enumerate() {
+        let checked = is_monitor_selected(monitors, idx, &settings.monitor_selection);
+        make_check(
+            42,
+            y,
+            395,
+            &m.display_label(idx),
+            ID_MON_CHECK_BASE + idx as i32,
+            checked,
+        );
+        y += 24;
     }
-    make_combo(165, y, 255, ID_MONITOR_COMBO, &mon_labels, selected_mon);
-    y += row + 6;
+    y += 10;
 
     // 8-11. Checkboxes
     make_check(18, y, 390, "Always on top of desktop windows", ID_TOP_CHECK, settings.always_on_top);
@@ -550,7 +565,7 @@ unsafe fn populate_controls(
     make_button(320, y, 100, "Close", ID_BTN_CLOSE);
 }
 
-unsafe fn read_controls_into_settings(hwnd: HWND, monitor_ids: &[String]) -> Settings {
+unsafe fn read_controls_into_settings(hwnd: HWND, monitors: &[MonitorInfo]) -> Settings {
     let combo_idx = |id: i32| -> usize {
         if let Ok(h) = GetDlgItem(hwnd, id) {
             let r = SendMessageW(h, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
@@ -575,11 +590,14 @@ unsafe fn read_controls_into_settings(hwnd: HWND, monitor_ids: &[String]) -> Set
         }
     };
 
-    let mon_idx = combo_idx(ID_MONITOR_COMBO);
-    let monitor_selection = monitor_ids
-        .get(mon_idx)
-        .cloned()
-        .unwrap_or_else(|| "All".to_string());
+    let monitor_selection = if check_val(ID_MON_ALL_CHECK) || monitors.is_empty() {
+        "All".to_string()
+    } else {
+        let flags: Vec<bool> = (0..monitors.len().min(MAX_UI_MONITORS))
+            .map(|i| check_val(ID_MON_CHECK_BASE + i as i32))
+            .collect();
+        format_monitor_selection(monitors, &flags)
+    };
 
     let mut s = Settings {
         animation_mode: if combo_idx(ID_MODE_COMBO) == 1 {
@@ -627,7 +645,7 @@ unsafe fn update_slider_labels(hwnd: HWND) {
     }
 }
 
-unsafe fn apply_settings_to_controls(hwnd: HWND, s: &Settings) {
+unsafe fn apply_settings_to_controls(hwnd: HWND, s: &Settings, monitor_count: usize) {
     let set_combo = |id: i32, idx: usize| {
         if let Ok(h) = GetDlgItem(hwnd, id) {
             SendMessageW(h, CB_SETCURSEL, WPARAM(idx), LPARAM(0));
@@ -663,7 +681,10 @@ unsafe fn apply_settings_to_controls(hwnd: HWND, s: &Settings) {
     );
     set_slider(ID_GLOW_SLIDER, s.glow_intensity);
     set_combo(ID_FPS_COMBO, if s.frame_rate >= 45 { 1 } else { 0 });
-    set_combo(ID_MONITOR_COMBO, 0);
+    set_check(ID_MON_ALL_CHECK, true);
+    for i in 0..monitor_count.min(MAX_UI_MONITORS) {
+        set_check(ID_MON_CHECK_BASE + i as i32, true);
+    }
     set_check(ID_TOP_CHECK, s.always_on_top);
     set_check(ID_CLICK_CHECK, s.click_through);
     set_check(ID_STARTUP_CHECK, s.start_with_windows);
@@ -693,10 +714,55 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
+                ID_MON_ALL_CHECK => {
+                    if !state_ptr.is_null() {
+                        let st = &*state_ptr;
+                        let all_checked = GetDlgItem(hwnd, ID_MON_ALL_CHECK)
+                            .map(|h| SendMessageW(h, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 != 0)
+                            .unwrap_or(false);
+                        if all_checked {
+                            for i in 0..st.monitors.len().min(MAX_UI_MONITORS) {
+                                if let Ok(h) = GetDlgItem(hwnd, ID_MON_CHECK_BASE + i as i32) {
+                                    SendMessageW(h, BM_SETCHECK, WPARAM(1), LPARAM(0));
+                                }
+                            }
+                        }
+                    }
+                }
+                c if (ID_MON_CHECK_BASE..ID_MON_CHECK_BASE + MAX_UI_MONITORS as i32).contains(&c) => {
+                    if !state_ptr.is_null() {
+                        let st = &*state_ptr;
+                        let count = st.monitors.len().min(MAX_UI_MONITORS);
+                        let mut checked_count = 0usize;
+                        for i in 0..count {
+                            if let Ok(h) = GetDlgItem(hwnd, ID_MON_CHECK_BASE + i as i32) {
+                                if SendMessageW(h, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 != 0 {
+                                    checked_count += 1;
+                                }
+                            }
+                        }
+                        // Prevent leaving zero monitors selected.
+                        if checked_count == 0 {
+                            if let Ok(h) = GetDlgItem(hwnd, c) {
+                                SendMessageW(h, BM_SETCHECK, WPARAM(1), LPARAM(0));
+                            }
+                            checked_count = 1;
+                        }
+                        if let Ok(all_h) = GetDlgItem(hwnd, ID_MON_ALL_CHECK) {
+                            let is_all = count > 0 && checked_count == count;
+                            SendMessageW(
+                                all_h,
+                                BM_SETCHECK,
+                                WPARAM(if is_all { 1 } else { 0 }),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
                 ID_BTN_APPLY => {
                     if !state_ptr.is_null() {
                         let st = &*state_ptr;
-                        let updated = read_controls_into_settings(hwnd, &st.monitor_ids);
+                        let updated = read_controls_into_settings(hwnd, &st.monitors);
                         *st.shared.lock().unwrap() = updated;
                         let _ = PostMessageW(
                             st.owner_hwnd,
@@ -708,9 +774,9 @@ unsafe extern "system" fn settings_wnd_proc(
                 }
                 ID_BTN_RESET => {
                     let defaults = Settings::default();
-                    apply_settings_to_controls(hwnd, &defaults);
                     if !state_ptr.is_null() {
                         let st = &*state_ptr;
+                        apply_settings_to_controls(hwnd, &defaults, st.monitors.len());
                         *st.shared.lock().unwrap() = defaults;
                         let _ = PostMessageW(
                             st.owner_hwnd,

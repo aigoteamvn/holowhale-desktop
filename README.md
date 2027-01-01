@@ -111,6 +111,7 @@ target\release\HoloWhale.exe
    - **Hide / Show Whale** (suspends rendering completely when hidden)
    - **Pause / Resume Animation** (0.00% CPU while paused)
    - Switch between **Mode A: 2D Side-View** and **Mode B: 3D Swimming**
+   - Pick active **Monitors** (`All Monitors`, toggle Monitor 1 / 2 / 3 / ..., or quick `Only Monitor N`)
    - Toggle **Click-Through** and **Always on Top**
    - Open the native **Settings...** window
    - **Exit HoloWhale**
@@ -119,6 +120,7 @@ target\release\HoloWhale.exe
 ```text
 HoloWhale.exe [OPTIONS]
   --mode <a|b>            Start in Mode A (2D side-view) or Mode B (3D swimming)
+  --monitors <spec>       Monitor selection: all, 1, 2, 3, 1,2, 2,3, 1,3, 1,2,3, or device names
   --config <path>         Path to config.toml
   --duration <seconds>    Run live overlay for N seconds then exit cleanly
   --screenshot <dir>      Render Mode A and Mode B PNGs into <dir>
@@ -160,9 +162,19 @@ start_with_windows = true
 pause_on_fullscreen = true
 ```
 
-### Single Specific Monitor Only
+### Specific Monitors (1, 2, 3, or Any Combination)
 ```toml
-monitor_selection = "\\\\.\\DISPLAY2"
+# Single monitor
+monitor_selection = "1"
+
+# Adjacent pair on a 3-monitor desk (Monitor 1 + Monitor 2 only)
+monitor_selection = "1,2"
+
+# Non-adjacent pair (Monitor 1 + Monitor 3, leaving Monitor 2 untouched)
+monitor_selection = "1,3"
+
+# All 3 monitors explicitly (or use "All")
+monitor_selection = "1,2,3"
 ```
 
 ---

@@ -50,6 +50,7 @@ struct FrameUniforms {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct BloomParams {
     info: [f32; 4],
+    rects: [[f32; 4]; 4],
 }
 
 struct GpuWhaleBuffers {
@@ -125,6 +126,8 @@ pub struct Renderer {
     particles_3d_buf: Buffer,
     particles_3d_count: u32,
     current_density: ParticleDensity,
+    active_rects: [[f32; 4]; 4],
+    active_rect_count: u32,
     targets: OffscreenTargets,
 }
 
@@ -305,8 +308,17 @@ impl Renderer {
             particles_3d_buf,
             particles_3d_count,
             current_density: density,
+            active_rects: [[0.0; 4]; 4],
+            active_rect_count: 0,
             targets,
         })
+    }
+
+    /// Supply normalized `[u0, v0, u1, v1]` selected monitor rects so unselected
+    /// middle displays remain 100% transparent in non-adjacent multi-monitor subsets.
+    pub fn set_active_monitor_rects(&mut self, rects: [[f32; 4]; 4], count: u32) {
+        self.active_rects = rects;
+        self.active_rect_count = count.min(4);
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -533,9 +545,10 @@ impl Renderer {
         self.queue
             .write_buffer(&self.frame_ubuf, 0, bytemuck::bytes_of(&uniforms));
 
-        // Update composite glow intensity uniform
+        // Update composite glow intensity + active monitor mask rects
         let comp_params = BloomParams {
-            info: [0.0, 0.0, glow_norm, 1.0],
+            info: [0.0, 0.0, glow_norm, self.active_rect_count as f32],
+            rects: self.active_rects,
         };
         self.queue
             .write_buffer(&self.targets.composite_ubuf, 0, bytemuck::bytes_of(&comp_params));
@@ -755,7 +768,10 @@ fn create_offscreen_targets(
     let make_ubuf = |label, info: [f32; 4]| {
         device.create_buffer_init(&BufferInitDescriptor {
             label: Some(label),
-            contents: bytemuck::bytes_of(&BloomParams { info }),
+            contents: bytemuck::bytes_of(&BloomParams {
+                info,
+                rects: [[0.0; 4]; 4],
+            }),
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         })
     };

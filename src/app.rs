@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::animation::swimming::SwimmingController;
-use crate::display::DisplayLayout;
+use crate::display::{toggle_monitor_in_selection, DisplayLayout};
 use crate::platform::windows::{
     is_fullscreen_app_active, process_cpu_time_secs, process_working_set_bytes,
     set_start_with_windows,
@@ -28,6 +28,7 @@ use crate::window::OverlayWindow;
 pub struct RunOptions {
     pub config_path: PathBuf,
     pub mode_override: Option<AnimationMode>,
+    pub monitor_override: Option<String>,
     pub run_duration_secs: Option<f64>,
     pub report_stats: bool,
 }
@@ -70,6 +71,9 @@ impl App {
         if let Some(m) = opts.mode_override {
             settings.animation_mode = m;
         }
+        if let Some(ref mon) = opts.monitor_override {
+            settings.monitor_selection = mon.clone();
+        }
         settings.sanitize();
 
         let layout = DisplayLayout::detect(&settings.monitor_selection);
@@ -88,7 +92,7 @@ impl App {
             settings.click_through,
         )?;
 
-        let renderer = unsafe {
+        let mut renderer = unsafe {
             Renderer::new_for_visual(
                 window.visual_raw_ptr(),
                 layout.bounds.width as u32,
@@ -96,6 +100,8 @@ impl App {
                 settings.particle_density,
             )?
         };
+        let (rects, rect_count) = layout.active_rects_normalized();
+        renderer.set_active_monitor_rects(rects, rect_count);
         window.commit_composition()?;
 
         let tray = TrayIcon::create(window.hwnd())?;
@@ -189,6 +195,7 @@ impl App {
             {
                 if let Some(action) = self.tray.show_context_menu(
                     &self.settings,
+                    &self.layout.monitors,
                     self.window.is_visible(),
                     self.user_paused,
                 ) {
@@ -331,6 +338,8 @@ impl App {
             self.layout.bounds.width as u32,
             self.layout.bounds.height as u32,
         );
+        let (rects, rect_count) = self.layout.active_rects_normalized();
+        self.renderer.set_active_monitor_rects(rects, rect_count);
         if let Err(err) = self.window.commit_composition() {
             warn!("Failed to commit DirectComposition after display change: {err}");
         }
@@ -355,6 +364,28 @@ impl App {
                 let mut s = self.settings.clone();
                 s.animation_mode = AnimationMode::ModeB;
                 self.apply_settings(s, true);
+            }
+            TrayAction::SelectAllMonitors => {
+                let mut s = self.settings.clone();
+                s.monitor_selection = "All".to_string();
+                self.apply_settings(s, true);
+            }
+            TrayAction::ToggleMonitor(idx) => {
+                let updated_sel = toggle_monitor_in_selection(
+                    &self.layout.monitors,
+                    idx,
+                    &self.settings.monitor_selection,
+                );
+                let mut s = self.settings.clone();
+                s.monitor_selection = updated_sel;
+                self.apply_settings(s, true);
+            }
+            TrayAction::SoloMonitor(idx) => {
+                if let Some(m) = self.layout.monitors.get(idx) {
+                    let mut s = self.settings.clone();
+                    s.monitor_selection = m.device_name.clone();
+                    self.apply_settings(s, true);
+                }
             }
             TrayAction::ToggleClickThrough => {
                 let mut s = self.settings.clone();

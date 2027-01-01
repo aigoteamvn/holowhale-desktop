@@ -2,8 +2,10 @@
 // DirectComposition swapchain compositing.
 
 struct BloomParams {
-    /// xy = texel_size * direction, z = glow_intensity (0..1), w = exposure
+    /// xy = texel_size * direction, z = glow_intensity (0..1), w = active_rect_count (0 = unmasked)
     info: vec4<f32>,
+    /// Up to 4 normalized `[u0, v0, u1, v1]` selected monitor rects for non-adjacent masking
+    rects: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0)
@@ -75,6 +77,22 @@ fn fs_blur(in: FsIn) -> @location(0) vec4<f32> {
 // compatible with Windows DirectComposition (DXGI_ALPHA_MODE_PREMULTIPLIED).
 @fragment
 fn fs_composite(in: FsIn) -> @location(0) vec4<f32> {
+    let rect_count = u32(bloom.info.w + 0.5);
+    if (rect_count > 0u) {
+        var inside = false;
+        for (var i = 0u; i < 4u; i = i + 1u) {
+            if (i < rect_count) {
+                let r = bloom.rects[i];
+                if (in.uv.x >= r.x && in.uv.x <= r.z && in.uv.y >= r.y && in.uv.y <= r.w) {
+                    inside = true;
+                }
+            }
+        }
+        if (!inside) {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+    }
+
     let scene = textureSample(src_tex, src_sampler, in.uv);
     let glow = textureSample(bloom_tex, src_sampler, in.uv);
 

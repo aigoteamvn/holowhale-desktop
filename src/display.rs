@@ -126,21 +126,7 @@ impl DisplayLayout {
             };
         }
 
-        let active_monitors = if selection.eq_ignore_ascii_case("All") || selection.is_empty() {
-            monitors.clone()
-        } else {
-            let matched: Vec<MonitorInfo> = monitors
-                .iter()
-                .filter(|m| m.device_name.eq_ignore_ascii_case(selection))
-                .cloned()
-                .collect();
-            if matched.is_empty() {
-                // Selected monitor was disconnected -> gracefully fall back to all.
-                monitors.clone()
-            } else {
-                matched
-            }
-        };
+        let active_monitors = parse_monitor_selection(&monitors, selection);
 
         let bounds = compute_union_bounds(&active_monitors);
         Self {
@@ -148,6 +134,31 @@ impl DisplayLayout {
             active_monitors,
             bounds,
         }
+    }
+
+    /// Normalized `[u0, v0, u1, v1]` rectangles (in `[0, 1]` UV space) for each
+    /// selected monitor inside `self.bounds` (up to 4 monitors). Used by the GPU
+    /// composite shader to mask out unselected middle monitors when a user selects
+    /// non-adjacent displays (e.g., Monitor 1 + Monitor 3 while skipping Monitor 2).
+    pub fn active_rects_normalized(&self) -> ([[f32; 4]; 4], u32) {
+        let mut rects = [[0.0_f32; 4]; 4];
+        if self.active_monitors.is_empty() || self.active_monitors.len() > 4 {
+            return (rects, 0);
+        }
+        let bx = self.bounds.x as f32;
+        let by = self.bounds.y as f32;
+        let bw = self.bounds.width.max(1) as f32;
+        let bh = self.bounds.height.max(1) as f32;
+
+        for (i, m) in self.active_monitors.iter().enumerate() {
+            rects[i] = [
+                ((m.x as f32) - bx) / bw,
+                ((m.y as f32) - by) / bh,
+                ((m.right() as f32) - bx) / bw,
+                ((m.bottom() as f32) - by) / bh,
+            ];
+        }
+        (rects, self.active_monitors.len() as u32)
     }
 
     /// Compute a smooth visible vertical swim band at normalized horizontal
@@ -225,6 +236,109 @@ impl DisplayLayout {
         // never overflows the smaller monitor while still looking majestic on the larger one.
         ((min_h as f32) * 0.72 + (self.bounds.height as f32) * 0.28).max(360.0)
     }
+}
+
+/// Parse a monitor selection string supporting:
+/// - `"All"` (or empty): every connected monitor
+/// - Single 1-based index (`"1"`, `"2"`, `"3"`) or device name (`"\\\\.\\DISPLAY2"`)
+/// - Comma-separated subsets (`"1,2"`, `"2,3"`, `"1,3"`, `"1,2,3"`, or device names)
+///
+/// Falls back gracefully to all connected monitors if no selected monitor is present.
+pub fn parse_monitor_selection(monitors: &[MonitorInfo], selection: &str) -> Vec<MonitorInfo> {
+    let trimmed = selection.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("All") {
+        return monitors.to_vec();
+    }
+
+    let mut chosen_indices = vec![false; monitors.len()];
+    for raw_tok in trimmed.split(',') {
+        let tok = raw_tok.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        if tok.eq_ignore_ascii_case("All") {
+            return monitors.to_vec();
+        }
+        if let Ok(one_based) = tok.parse::<usize>() {
+            if one_based >= 1 && one_based <= monitors.len() {
+                chosen_indices[one_based - 1] = true;
+            }
+            continue;
+        }
+        for (i, m) in monitors.iter().enumerate() {
+            if m.device_name.eq_ignore_ascii_case(tok) {
+                chosen_indices[i] = true;
+            }
+        }
+    }
+
+    let matched: Vec<MonitorInfo> = monitors
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| chosen_indices[*i])
+        .map(|(_, m)| m.clone())
+        .collect();
+
+    if matched.is_empty() {
+        monitors.to_vec()
+    } else {
+        matched
+    }
+}
+
+/// Return true if monitor at sorted 0-based `index` is active under `selection`.
+pub fn is_monitor_selected(monitors: &[MonitorInfo], index: usize, selection: &str) -> bool {
+    let Some(target) = monitors.get(index) else {
+        return false;
+    };
+    let active = parse_monitor_selection(monitors, selection);
+    active
+        .iter()
+        .any(|m| m.device_name.eq_ignore_ascii_case(&target.device_name))
+}
+
+/// Format a boolean slice of selected monitors into a normalized `monitor_selection`
+/// string (`"All"` if every monitor is selected or none are; otherwise comma-separated
+/// device names).
+pub fn format_monitor_selection(monitors: &[MonitorInfo], selected: &[bool]) -> String {
+    if monitors.is_empty() {
+        return "All".to_string();
+    }
+    let names: Vec<&str> = monitors
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *selected.get(*i).unwrap_or(&false))
+        .map(|(_, m)| m.device_name.as_str())
+        .collect();
+
+    if names.is_empty() || names.len() == monitors.len() {
+        "All".to_string()
+    } else {
+        names.join(",")
+    }
+}
+
+/// Toggle monitor `index` on/off in `current` selection while guaranteeing at
+/// least one monitor remains active.
+pub fn toggle_monitor_in_selection(
+    monitors: &[MonitorInfo],
+    index: usize,
+    current: &str,
+) -> String {
+    if monitors.len() <= 1 || index >= monitors.len() {
+        return "All".to_string();
+    }
+    let mut flags: Vec<bool> = (0..monitors.len())
+        .map(|i| is_monitor_selected(monitors, i, current))
+        .collect();
+
+    let count_on = flags.iter().filter(|&&v| v).count();
+    if flags[index] && count_on <= 1 {
+        // Never allow zero monitors to be selected.
+        return format_monitor_selection(monitors, &flags);
+    }
+    flags[index] = !flags[index];
+    format_monitor_selection(monitors, &flags)
 }
 
 /// Compute the tight union rectangle spanning `monitors` (supporting negative

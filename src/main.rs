@@ -27,6 +27,7 @@ fn main() -> ExitCode {
 
     let args: Vec<String> = std::env::args().collect();
     let mut mode_override: Option<AnimationMode> = None;
+    let mut monitor_override: Option<String> = None;
     let mut duration_secs: Option<f64> = None;
     let mut screenshot_dir: Option<PathBuf> = None;
     let mut benchmark_secs: Option<f64> = None;
@@ -45,6 +46,10 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 }
+            }
+            "--monitors" if i + 1 < args.len() => {
+                i += 1;
+                monitor_override = Some(args[i].clone());
             }
             "--config" if i + 1 < args.len() => {
                 i += 1;
@@ -94,6 +99,7 @@ fn main() -> ExitCode {
     let opts = RunOptions {
         config_path,
         mode_override,
+        monitor_override,
         run_duration_secs: duration_secs,
         report_stats: duration_secs.is_some(),
     };
@@ -169,6 +175,7 @@ fn run_benchmark_suite(secs_per_case: f64, config_path: PathBuf) -> Result<(), S
     let opts = RunOptions {
         config_path,
         mode_override: Some(AnimationMode::ModeA),
+        monitor_override: None,
         run_duration_secs: Some(secs),
         report_stats: true,
     };
@@ -232,6 +239,7 @@ fn print_help() {
          Usage: HoloWhale.exe [OPTIONS]\n\n\
          Options:\n\
          \t--mode <a|b>            Start in Mode A (2D side-view) or Mode B (3D swimming)\n\
+         \t--monitors <spec>       Monitor selection: all, 1, 2, 3, 1,2, 2,3, 1,2,3, or device names\n\
          \t--config <path>         Path to config.toml\n\
          \t--duration <seconds>    Run live overlay for N seconds then exit cleanly\n\
          \t--screenshot <dir>      Render Mode A and Mode B verification PNGs into <dir>\n\

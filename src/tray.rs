@@ -17,10 +17,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    SetForegroundWindow, TrackPopupMenuEx, HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    SetForegroundWindow, TrackPopupMenuEx, HICON, ICONINFO, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
 };
 
+use crate::display::{is_monitor_selected, MonitorInfo};
 use crate::platform::windows::to_wide;
 use crate::settings::{AnimationMode, Settings};
 use crate::window::WM_APP_TRAY;
@@ -33,6 +34,9 @@ pub enum TrayAction {
     TogglePause,
     SetModeA,
     SetModeB,
+    SelectAllMonitors,
+    ToggleMonitor(usize),
+    SoloMonitor(usize),
     ToggleClickThrough,
     ToggleAlwaysOnTop,
     OpenSettings,
@@ -47,6 +51,9 @@ const CMD_TOGGLE_CLICK_THROUGH: u32 = 2005;
 const CMD_TOGGLE_TOP: u32 = 2006;
 const CMD_SETTINGS: u32 = 2007;
 const CMD_EXIT: u32 = 2008;
+const CMD_MON_ALL: u32 = 2100;
+const CMD_MON_TOGGLE_BASE: u32 = 2101; // 2101..=2116
+const CMD_MON_SOLO_BASE: u32 = 2201;   // 2201..=2216
 
 pub struct TrayIcon {
     hwnd: HWND,
@@ -90,6 +97,7 @@ impl TrayIcon {
     pub fn show_context_menu(
         &self,
         settings: &Settings,
+        monitors: &[MonitorInfo],
         visible: bool,
         paused: bool,
     ) -> Option<TrayAction> {
@@ -98,46 +106,88 @@ impl TrayIcon {
 
             let check = |cond: bool| if cond { MF_STRING | MF_CHECKED } else { MF_STRING | MF_UNCHECKED };
 
-            let add_item = |id: u32, text: &str, flags| {
+            let add_item = |m, id: u32, text: &str, flags| {
                 let w = to_wide(text);
-                let _ = AppendMenuW(menu, flags, id as usize, PCWSTR(w.as_ptr()));
+                let _ = AppendMenuW(m, flags, id as usize, PCWSTR(w.as_ptr()));
             };
 
             add_item(
+                menu,
                 CMD_TOGGLE_VISIBLE,
                 if visible { "Hide Whale" } else { "Show Whale" },
                 MF_STRING,
             );
             add_item(
+                menu,
                 CMD_TOGGLE_PAUSE,
                 if paused { "Resume Animation" } else { "Pause Animation" },
                 MF_STRING,
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(
+                menu,
                 CMD_MODE_A,
                 "Mode A: 2D Side-View",
                 check(settings.animation_mode == AnimationMode::ModeA),
             );
             add_item(
+                menu,
                 CMD_MODE_B,
                 "Mode B: 3D Swimming",
                 check(settings.animation_mode == AnimationMode::ModeB),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+
+            // Monitors submenu: All, per-monitor toggles (1, 2, 3, ...), and quick Solo picks
+            if let Ok(mon_menu) = CreatePopupMenu() {
+                let is_all = settings.monitor_selection.eq_ignore_ascii_case("All");
+                add_item(mon_menu, CMD_MON_ALL, "All Monitors", check(is_all));
+                let _ = AppendMenuW(mon_menu, MF_SEPARATOR, 0, PCWSTR::null());
+                for (i, m) in monitors.iter().take(16).enumerate() {
+                    let active = is_monitor_selected(monitors, i, &settings.monitor_selection);
+                    add_item(
+                        mon_menu,
+                        CMD_MON_TOGGLE_BASE + i as u32,
+                        &format!("Toggle {}", m.display_label(i)),
+                        check(active),
+                    );
+                }
+                if monitors.len() > 1 {
+                    let _ = AppendMenuW(mon_menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    for i in 0..monitors.len().min(16) {
+                        add_item(
+                            mon_menu,
+                            CMD_MON_SOLO_BASE + i as u32,
+                            &format!("Only Monitor {}", i + 1),
+                            MF_STRING,
+                        );
+                    }
+                }
+                let sub_label = to_wide("Monitors");
+                let _ = AppendMenuW(
+                    menu,
+                    MF_POPUP,
+                    mon_menu.0 as usize,
+                    PCWSTR(sub_label.as_ptr()),
+                );
+            }
+
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(
+                menu,
                 CMD_TOGGLE_CLICK_THROUGH,
                 "Click-Through",
                 check(settings.click_through),
             );
             add_item(
+                menu,
                 CMD_TOGGLE_TOP,
                 "Always on Top",
                 check(settings.always_on_top),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add_item(CMD_SETTINGS, "Settings...", MF_STRING);
-            add_item(CMD_EXIT, "Exit HoloWhale", MF_STRING);
+            add_item(menu, CMD_SETTINGS, "Settings...", MF_STRING);
+            add_item(menu, CMD_EXIT, "Exit HoloWhale", MF_STRING);
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -160,6 +210,13 @@ impl TrayIcon {
                 CMD_TOGGLE_PAUSE => Some(TrayAction::TogglePause),
                 CMD_MODE_A => Some(TrayAction::SetModeA),
                 CMD_MODE_B => Some(TrayAction::SetModeB),
+                CMD_MON_ALL => Some(TrayAction::SelectAllMonitors),
+                c if (CMD_MON_TOGGLE_BASE..CMD_MON_TOGGLE_BASE + 16).contains(&c) => {
+                    Some(TrayAction::ToggleMonitor((c - CMD_MON_TOGGLE_BASE) as usize))
+                }
+                c if (CMD_MON_SOLO_BASE..CMD_MON_SOLO_BASE + 16).contains(&c) => {
+                    Some(TrayAction::SoloMonitor((c - CMD_MON_SOLO_BASE) as usize))
+                }
                 CMD_TOGGLE_CLICK_THROUGH => Some(TrayAction::ToggleClickThrough),
                 CMD_TOGGLE_TOP => Some(TrayAction::ToggleAlwaysOnTop),
                 CMD_SETTINGS => Some(TrayAction::OpenSettings),

@@ -4,7 +4,9 @@
 //! whale geometry invariants.
 
 use holowhale::animation::swimming::SwimmingController;
-use holowhale::display::{DisplayLayout, MonitorInfo, VirtualBounds};
+use holowhale::display::{
+    is_monitor_selected, toggle_monitor_in_selection, DisplayLayout, MonitorInfo, VirtualBounds,
+};
 use holowhale::renderer::particles::{build_particles_2d, build_particles_3d};
 use holowhale::renderer::whale_2d::build_whale_2d;
 use holowhale::renderer::whale_3d::build_whale_3d;
@@ -119,6 +121,65 @@ fn monitor_disconnect_and_reconnect_fallback() {
     assert_eq!(after_reconnect.bounds.x, 2560);
     assert_eq!(after_reconnect.bounds.width, 1280);
     assert_eq!(after_reconnect.bounds.height, 720);
+}
+
+#[test]
+fn three_monitor_subset_selection_and_non_adjacent_masking() {
+    let three = vec![
+        mock_monitor("\\\\.\\DISPLAY1", 0, 0, 1920, 1080, 96, true),
+        mock_monitor("\\\\.\\DISPLAY2", 1920, 0, 1920, 1080, 96, false),
+        mock_monitor("\\\\.\\DISPLAY3", 3840, 0, 1920, 1080, 96, false),
+    ];
+
+    // Solo Monitor 1, 2, or 3 by 1-based number
+    let m1 = DisplayLayout::from_monitors(three.clone(), "1");
+    assert_eq!(m1.bounds, VirtualBounds { x: 0, y: 0, width: 1920, height: 1080 });
+    let m2 = DisplayLayout::from_monitors(three.clone(), "2");
+    assert_eq!(m2.bounds, VirtualBounds { x: 1920, y: 0, width: 1920, height: 1080 });
+    let m3 = DisplayLayout::from_monitors(three.clone(), "3");
+    assert_eq!(m3.bounds, VirtualBounds { x: 3840, y: 0, width: 1920, height: 1080 });
+
+    // Adjacent pair: Monitor 1 + 2 (leaves Monitor 3 untouched)
+    let m12 = DisplayLayout::from_monitors(three.clone(), "1,2");
+    assert_eq!(m12.bounds, VirtualBounds { x: 0, y: 0, width: 3840, height: 1080 });
+    assert_eq!(m12.active_monitors.len(), 2);
+
+    // Adjacent pair: Monitor 2 + 3 (leaves Monitor 1 untouched)
+    let m23 = DisplayLayout::from_monitors(three.clone(), "2,3");
+    assert_eq!(m23.bounds, VirtualBounds { x: 1920, y: 0, width: 3840, height: 1080 });
+    assert_eq!(m23.active_monitors.len(), 2);
+
+    // Non-adjacent subset: Monitor 1 + 3 (mask rects exclude middle Monitor 2)
+    let m13 = DisplayLayout::from_monitors(three.clone(), "1,3");
+    assert_eq!(m13.bounds, VirtualBounds { x: 0, y: 0, width: 5760, height: 1080 });
+    let (rects, count) = m13.active_rects_normalized();
+    assert_eq!(count, 2);
+    assert!((rects[0][0] - 0.0).abs() < 1e-4 && (rects[0][2] - (1.0 / 3.0)).abs() < 1e-4);
+    assert!((rects[1][0] - (2.0 / 3.0)).abs() < 1e-4 && (rects[1][2] - 1.0).abs() < 1e-4);
+
+    // All three monitors
+    let all = DisplayLayout::from_monitors(three.clone(), "1,2,3");
+    assert_eq!(all.bounds, VirtualBounds { x: 0, y: 0, width: 5760, height: 1080 });
+    assert_eq!(all.active_monitors.len(), 3);
+
+    // Interactive toggle flow: All -> uncheck Monitor 2 -> Monitor 1+3 -> uncheck Monitor 3 -> Monitor 1 -> cannot uncheck last
+    let after_uncheck_2 = toggle_monitor_in_selection(&three, 1, "All");
+    assert!(is_monitor_selected(&three, 0, &after_uncheck_2));
+    assert!(!is_monitor_selected(&three, 1, &after_uncheck_2));
+    assert!(is_monitor_selected(&three, 2, &after_uncheck_2));
+
+    let after_uncheck_3 = toggle_monitor_in_selection(&three, 2, &after_uncheck_2);
+    assert!(is_monitor_selected(&three, 0, &after_uncheck_3));
+    assert!(!is_monitor_selected(&three, 2, &after_uncheck_3));
+
+    // Trying to toggle off the last active monitor keeps it active
+    let still_1 = toggle_monitor_in_selection(&three, 0, &after_uncheck_3);
+    assert!(is_monitor_selected(&three, 0, &still_1));
+
+    // Re-enabling 2 and 3 normalizes back to "All"
+    let plus_2 = toggle_monitor_in_selection(&three, 1, &still_1);
+    let back_all = toggle_monitor_in_selection(&three, 2, &plus_2);
+    assert_eq!(back_all, "All");
 }
 
 #[test]
