@@ -7,12 +7,13 @@ use std::process::ExitCode;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
+use holowhale::animation::nautilus::{NautilusAction, NautilusController, NAUTILUS_TILE_H, NAUTILUS_TILE_W};
 use holowhale::animation::swimming::SwimmingController;
 use holowhale::app::{App, RunOptions};
 use holowhale::display::DisplayLayout;
 use holowhale::platform::windows::enable_per_monitor_dpi_awareness;
 use holowhale::renderer::Renderer;
-use holowhale::settings::{AnimationMode, ParticleDensity, Settings};
+use holowhale::settings::{AnimationMode, CharacterKind, ParticleDensity, Settings};
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
     enable_per_monitor_dpi_awareness();
 
     let args: Vec<String> = std::env::args().collect();
+    let mut character_override: Option<CharacterKind> = None;
     let mut mode_override: Option<AnimationMode> = None;
     let mut monitor_override: Option<String> = None;
     let mut duration_secs: Option<f64> = None;
@@ -36,6 +38,17 @@ fn main() -> ExitCode {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--character" if i + 1 < args.len() => {
+                i += 1;
+                match args[i].to_ascii_lowercase().as_str() {
+                    "whale" | "default" => character_override = Some(CharacterKind::Whale),
+                    "nautilus" | "naut" => character_override = Some(CharacterKind::Nautilus),
+                    other => {
+                        error!("Unknown --character value '{other}' (expected 'whale' or 'nautilus')");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             "--mode" if i + 1 < args.len() => {
                 i += 1;
                 match args[i].to_ascii_lowercase().as_str() {
@@ -98,6 +111,7 @@ fn main() -> ExitCode {
 
     let opts = RunOptions {
         config_path,
+        character_override,
         mode_override,
         monitor_override,
         run_duration_secs: duration_secs,
@@ -165,6 +179,27 @@ fn capture_mode_screenshots(out_dir: &PathBuf) -> Result<(), String> {
         info!("Saved {} and {}", transparent_path.display(), preview_path.display());
     }
 
+    // Also render Nautilus Q / W / E / R showcase screenshots!
+    renderer.resize(NAUTILUS_TILE_W, NAUTILUS_TILE_H);
+    let mut naut = NautilusController::new();
+    let mut naut_settings = Settings::default();
+    naut_settings.character = CharacterKind::Nautilus;
+    naut_settings.glow_intensity = 85;
+    naut_settings.whale_scale = 110;
+    for (act, prog, tag) in [
+        (NautilusAction::Walk, 0.55, "nautilus_walk_stars"),
+        (NautilusAction::SkillQ, 0.78, "nautilus_q_hook"),
+        (NautilusAction::SkillW, 0.50, "nautilus_w_shield"),
+        (NautilusAction::SkillE, 0.55, "nautilus_e_riptide"),
+        (NautilusAction::SkillR, 0.68, "nautilus_r_depth_charge"),
+    ] {
+        naut.set_snapshot_action(act, prog, &layout);
+        let pose = naut.update(0.016, &naut_settings, &layout);
+        let preview_path = out_dir.join(format!("{tag}.png"));
+        renderer.render_nautilus_to_png(&pose, &naut_settings, &preview_path, true)?;
+        info!("Saved {}", preview_path.display());
+    }
+
     Ok(())
 }
 
@@ -174,6 +209,7 @@ fn run_benchmark_suite(secs_per_case: f64, config_path: PathBuf) -> Result<(), S
 
     let opts = RunOptions {
         config_path,
+        character_override: Some(CharacterKind::Whale),
         mode_override: Some(AnimationMode::ModeA),
         monitor_override: None,
         run_duration_secs: Some(secs),
@@ -235,10 +271,11 @@ fn run_benchmark_suite(secs_per_case: f64, config_path: PathBuf) -> Result<(), S
 
 fn print_help() {
     println!(
-        "HoloWhale Desktop v1.1.0\n\
+        "HoloWhale Desktop v1.2.0\n\
          Usage: HoloWhale.exe [OPTIONS]\n\n\
          Options:\n\
-         \t--mode <a|b>            Start in Mode A (2D side-view) or Mode B (3D swimming)\n\
+         \t--character <whale|nautilus>  Select character (default: whale)\n\
+         \t--mode <a|b>                  Start in Mode A (2D side-view) or Mode B (3D swimming)\n\
          \t--monitors <spec>       Monitor selection: all, 1, 2, 3, 1,2, 2,3, 1,2,3, or device names\n\
          \t--config <path>         Path to config.toml\n\
          \t--duration <seconds>    Run live overlay for N seconds then exit cleanly\n\

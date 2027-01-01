@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::display::{is_monitor_selected, MonitorInfo};
 use crate::platform::windows::to_wide;
-use crate::settings::{AnimationMode, Settings};
+use crate::settings::{AnimationMode, CharacterKind, Settings};
 use crate::window::WM_APP_TRAY;
 
 const TRAY_UID: u32 = 1001;
@@ -32,6 +32,8 @@ const TRAY_UID: u32 = 1001;
 pub enum TrayAction {
     ToggleVisible,
     TogglePause,
+    SetCharacterWhale,
+    SetCharacterNautilus,
     SetModeA,
     SetModeB,
     SelectAllMonitors,
@@ -51,6 +53,8 @@ const CMD_TOGGLE_CLICK_THROUGH: u32 = 2005;
 const CMD_TOGGLE_TOP: u32 = 2006;
 const CMD_SETTINGS: u32 = 2007;
 const CMD_EXIT: u32 = 2008;
+const CMD_CHAR_WHALE: u32 = 2009;
+const CMD_CHAR_NAUTILUS: u32 = 2010;
 const CMD_MON_ALL: u32 = 2100;
 const CMD_MON_TOGGLE_BASE: u32 = 2101; // 2101..=2116
 const CMD_MON_SOLO_BASE: u32 = 2201;   // 2201..=2216
@@ -114,7 +118,7 @@ impl TrayIcon {
             add_item(
                 menu,
                 CMD_TOGGLE_VISIBLE,
-                if visible { "Hide Whale" } else { "Show Whale" },
+                if visible { "Hide Overlay" } else { "Show Overlay" },
                 MF_STRING,
             );
             add_item(
@@ -122,6 +126,19 @@ impl TrayIcon {
                 CMD_TOGGLE_PAUSE,
                 if paused { "Resume Animation" } else { "Pause Animation" },
                 MF_STRING,
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            add_item(
+                menu,
+                CMD_CHAR_WHALE,
+                "Character: Holographic Whale (Default)",
+                check(settings.character == CharacterKind::Whale),
+            );
+            add_item(
+                menu,
+                CMD_CHAR_NAUTILUS,
+                "Character: Nautilus (Titan of the Depths)",
+                check(settings.character == CharacterKind::Nautilus),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(
@@ -208,6 +225,8 @@ impl TrayIcon {
             match cmd {
                 CMD_TOGGLE_VISIBLE => Some(TrayAction::ToggleVisible),
                 CMD_TOGGLE_PAUSE => Some(TrayAction::TogglePause),
+                CMD_CHAR_WHALE => Some(TrayAction::SetCharacterWhale),
+                CMD_CHAR_NAUTILUS => Some(TrayAction::SetCharacterNautilus),
                 CMD_MODE_A => Some(TrayAction::SetModeA),
                 CMD_MODE_B => Some(TrayAction::SetModeB),
                 CMD_MON_ALL => Some(TrayAction::SelectAllMonitors),

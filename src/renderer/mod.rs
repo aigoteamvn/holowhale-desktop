@@ -2,6 +2,7 @@
 //! with true per-pixel premultiplied alpha transparency and HDR Gaussian bloom.
 
 pub mod camera;
+pub mod nautilus;
 pub mod particles;
 pub mod shaders;
 pub mod whale_2d;
@@ -25,8 +26,10 @@ use wgpu::{
     TextureViewDescriptor,
 };
 
+use crate::animation::nautilus::NautilusPose;
 use crate::animation::swimming::WhalePose;
 use crate::renderer::camera::build_camera;
+use crate::renderer::nautilus::{NautilusMeshBuilder, NautilusVertex};
 use crate::renderer::particles::{
     build_particles_2d, build_particles_3d, PARTICLE_QUAD_INDICES, PARTICLE_QUAD_VERTICES,
 };
@@ -53,6 +56,16 @@ struct BloomParams {
     tile_rect: [f32; 4],
     rects: [[f32; 4]; 4],
 }
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct NautilusUniforms {
+    view_proj: [[f32; 4]; 4],
+    params: [f32; 4],
+}
+
+const NAUT_MAX_VERTS: usize = 16_384;
+const NAUT_MAX_INDICES: usize = 49_152;
 
 struct GpuWhaleBuffers {
     mesh_vb: Buffer,
@@ -118,6 +131,14 @@ pub struct Renderer {
     sampler: Sampler,
     frame_ubuf: Buffer,
     frame_bg: BindGroup,
+    naut_ubuf: Buffer,
+    naut_bg: BindGroup,
+    naut_solid_vb: Buffer,
+    naut_solid_ib: Buffer,
+    naut_lines_vb: Buffer,
+    naut_vfx_vb: Buffer,
+    naut_vfx_ib: Buffer,
+    naut_builder: NautilusMeshBuilder,
     active_mode: AnimationMode,
     whale_bufs: GpuWhaleBuffers,
     quad_vb: Buffer,
@@ -266,6 +287,53 @@ impl Renderer {
             }],
         });
 
+        let naut_ubuf = device.create_buffer(&BufferDescriptor {
+            label: Some("NautilusUniforms"),
+            size: std::mem::size_of::<NautilusUniforms>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let naut_bg = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("NautilusUniforms BG"),
+            layout: &pipelines.nautilus_bgl,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: naut_ubuf.as_entire_binding(),
+            }],
+        });
+        let naut_vb_bytes = (NAUT_MAX_VERTS * std::mem::size_of::<NautilusVertex>()) as u64;
+        let naut_ib_bytes = (NAUT_MAX_INDICES * std::mem::size_of::<u32>()) as u64;
+        let naut_solid_vb = device.create_buffer(&BufferDescriptor {
+            label: Some("Nautilus Solid VB"),
+            size: naut_vb_bytes,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let naut_solid_ib = device.create_buffer(&BufferDescriptor {
+            label: Some("Nautilus Solid IB"),
+            size: naut_ib_bytes,
+            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let naut_lines_vb = device.create_buffer(&BufferDescriptor {
+            label: Some("Nautilus Neon Border VB"),
+            size: naut_vb_bytes,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let naut_vfx_vb = device.create_buffer(&BufferDescriptor {
+            label: Some("Nautilus VFX VB"),
+            size: naut_vb_bytes,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let naut_vfx_ib = device.create_buffer(&BufferDescriptor {
+            label: Some("Nautilus VFX IB"),
+            size: naut_ib_bytes,
+            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let whale_bufs = upload_mode_geometry(&device, mode);
         let (particles_buf, particles_count) = upload_mode_particles(&device, mode, density);
 
@@ -301,6 +369,14 @@ impl Renderer {
             sampler,
             frame_ubuf,
             frame_bg,
+            naut_ubuf,
+            naut_bg,
+            naut_solid_vb,
+            naut_solid_ib,
+            naut_lines_vb,
+            naut_vfx_vb,
+            naut_vfx_ib,
+            naut_builder: NautilusMeshBuilder::new(),
             active_mode: mode,
             whale_bufs,
             quad_vb,
@@ -393,6 +469,62 @@ impl Renderer {
         Ok(())
     }
 
+    /// Render one live Nautilus frame (3D armor + anchor/chain + creep + Q/W/E/R VFX)
+    /// to the DirectComposition swapchain.
+    pub fn render_nautilus_frame(
+        &mut self,
+        pose: &NautilusPose,
+        settings: &Settings,
+    ) -> Result<(), String> {
+        let Some(ref surface) = self.surface else {
+            return Ok(());
+        };
+        let frame = match surface.get_current_texture() {
+            Ok(f) => f,
+            Err(SurfaceError::Lost | SurfaceError::Outdated) => {
+                surface.configure(&self.device, &self.surface_config);
+                return Ok(());
+            }
+            Err(SurfaceError::Timeout) => return Ok(()),
+            Err(e) => return Err(format!("get_current_texture failed: {e}")),
+        };
+        let view = frame
+            .texture
+            .create_view(&TextureViewDescriptor::default());
+        self.encode_nautilus_and_submit(pose, settings, &view);
+        frame.present();
+        Ok(())
+    }
+
+    /// Render a single Nautilus frame to a PNG file (for visual verification & screenshots).
+    pub fn render_nautilus_to_png(
+        &mut self,
+        pose: &NautilusPose,
+        settings: &Settings,
+        path: &Path,
+        dark_backdrop: bool,
+    ) -> Result<(), String> {
+        let w = self.surface_config.width;
+        let h = self.surface_config.height;
+        let out_tex = self.device.create_texture(&TextureDescriptor {
+            label: Some("Nautilus Screenshot Output"),
+            size: Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: self.surface_config.format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let out_view = out_tex.create_view(&TextureViewDescriptor::default());
+        self.encode_nautilus_and_submit(pose, settings, &out_view);
+        self.readback_texture_to_png(&out_tex, w, h, path, dark_backdrop)
+    }
+
     /// Render a single frame to an offscreen RGBA8 texture and save it as a
     /// premultiplied-alpha transparent PNG (for automated testing and screenshots).
     pub fn render_to_png(
@@ -423,6 +555,17 @@ impl Renderer {
         let out_view = out_tex.create_view(&TextureViewDescriptor::default());
 
         self.encode_and_submit(pose, settings, &out_view);
+        self.readback_texture_to_png(&out_tex, w, h, path, dark_backdrop)
+    }
+
+    fn readback_texture_to_png(
+        &self,
+        out_tex: &Texture,
+        w: u32,
+        h: u32,
+        path: &Path,
+        dark_backdrop: bool,
+    ) -> Result<(), String> {
 
         let bytes_per_pixel = 4u32;
         let unpadded_row = w * bytes_per_pixel;
@@ -443,7 +586,7 @@ impl Renderer {
             });
         encoder.copy_texture_to_buffer(
             TexelCopyTextureInfo {
-                texture: &out_tex,
+                texture: out_tex,
                 mip_level: 0,
                 origin: Origin3d::ZERO,
                 aspect: TextureAspect::All,
@@ -533,6 +676,170 @@ impl Renderer {
             .write_image_data(&rgba)
             .map_err(|e| format!("PNG write_image_data failed: {e}"))?;
         Ok(())
+    }
+
+    fn encode_nautilus_and_submit(
+        &mut self,
+        pose: &NautilusPose,
+        settings: &Settings,
+        final_view: &TextureView,
+    ) {
+        self.naut_builder.build(pose);
+
+        let aspect = self.surface_config.width.max(1) as f32
+            / self.surface_config.height.max(1) as f32;
+        let proj = glam::Mat4::orthographic_rh(-aspect, aspect, -1.0, 1.0, -4.0, 4.0);
+        let view = glam::Mat4::look_at_rh(glam::Vec3::new(0.0, 0.0, 2.5), glam::Vec3::ZERO, glam::Vec3::Y);
+        let glow_norm = settings.glow_intensity as f32 / 100.0;
+
+        let uniforms = NautilusUniforms {
+            view_proj: (proj * view).to_cols_array_2d(),
+            params: [pose.time, glow_norm, 0.0, 0.0],
+        };
+        self.queue
+            .write_buffer(&self.naut_ubuf, 0, bytemuck::bytes_of(&uniforms));
+
+        let solid_v = self.naut_builder.solid_verts.len().min(NAUT_MAX_VERTS);
+        let solid_i = self.naut_builder.solid_indices.len().min(NAUT_MAX_INDICES);
+        if solid_v > 0 && solid_i > 0 {
+            self.queue.write_buffer(
+                &self.naut_solid_vb,
+                0,
+                bytemuck::cast_slice(&self.naut_builder.solid_verts[..solid_v]),
+            );
+            self.queue.write_buffer(
+                &self.naut_solid_ib,
+                0,
+                bytemuck::cast_slice(&self.naut_builder.solid_indices[..solid_i]),
+            );
+        }
+
+        let line_v = self.naut_builder.line_verts.len().min(NAUT_MAX_VERTS);
+        if line_v > 0 {
+            self.queue.write_buffer(
+                &self.naut_lines_vb,
+                0,
+                bytemuck::cast_slice(&self.naut_builder.line_verts[..line_v]),
+            );
+        }
+
+        let vfx_v = self.naut_builder.vfx_verts.len().min(NAUT_MAX_VERTS);
+        let vfx_i = self.naut_builder.vfx_indices.len().min(NAUT_MAX_INDICES);
+        if vfx_v > 0 && vfx_i > 0 {
+            self.queue.write_buffer(
+                &self.naut_vfx_vb,
+                0,
+                bytemuck::cast_slice(&self.naut_builder.vfx_verts[..vfx_v]),
+            );
+            self.queue.write_buffer(
+                &self.naut_vfx_ib,
+                0,
+                bytemuck::cast_slice(&self.naut_builder.vfx_indices[..vfx_i]),
+            );
+        }
+
+        let comp_params = BloomParams {
+            info: [0.0, 0.0, glow_norm, self.active_rect_count as f32],
+            tile_rect: pose.tile_rect_norm,
+            rects: self.active_rects,
+        };
+        self.queue
+            .write_buffer(&self.targets.composite_ubuf, 0, bytemuck::bytes_of(&comp_params));
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("Nautilus Frame Encoder"),
+            });
+
+        // Pass 1: Digital holographic Fresnel shell + crisp neon wireframe border + sparks/VFX
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Nautilus Digital Hologram Pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &self.targets.hdr_view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            if solid_i > 0 {
+                pass.set_pipeline(&self.pipelines.nautilus_solid);
+                pass.set_bind_group(0, &self.naut_bg, &[]);
+                pass.set_vertex_buffer(0, self.naut_solid_vb.slice(..));
+                pass.set_index_buffer(self.naut_solid_ib.slice(..), IndexFormat::Uint32);
+                pass.draw_indexed(0..solid_i as u32, 0, 0..1);
+            }
+            if line_v > 0 {
+                pass.set_pipeline(&self.pipelines.nautilus_lines);
+                pass.set_bind_group(0, &self.naut_bg, &[]);
+                pass.set_vertex_buffer(0, self.naut_lines_vb.slice(..));
+                pass.draw(0..line_v as u32, 0..1);
+            }
+            if vfx_i > 0 {
+                pass.set_pipeline(&self.pipelines.nautilus_vfx);
+                pass.set_bind_group(0, &self.naut_bg, &[]);
+                pass.set_vertex_buffer(0, self.naut_vfx_vb.slice(..));
+                pass.set_index_buffer(self.naut_vfx_ib.slice(..), IndexFormat::Uint32);
+                pass.draw_indexed(0..vfx_i as u32, 0, 0..1);
+            }
+        }
+
+        // Passes 2-5: Shared selective bloom + premultiplied DirectComposition composite
+        if settings.glow_intensity > 0 {
+            for (label, view, pipeline, bg) in [
+                ("Bloom Downsample", &self.targets.bloom_a_view, &self.pipelines.bloom_downsample, &self.targets.downsample_bg),
+                ("Bloom Blur H", &self.targets.bloom_b_view, &self.pipelines.bloom_blur, &self.targets.blur_h_bg),
+                ("Bloom Blur V", &self.targets.bloom_a_view, &self.pipelines.bloom_blur, &self.targets.blur_v_bg),
+            ] {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Nautilus Premultiplied Composite"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: final_view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.pipelines.bloom_composite);
+            pass.set_bind_group(0, &self.targets.composite_scene_bg, &[]);
+            pass.set_bind_group(1, &self.targets.composite_bloom_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
     }
 
     fn encode_and_submit(&self, pose: &WhalePose, settings: &Settings, final_view: &TextureView) {

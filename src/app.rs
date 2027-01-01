@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_QUIT,
 };
 
+use crate::animation::nautilus::{NautilusController, NAUTILUS_TILE_H, NAUTILUS_TILE_W};
 use crate::animation::swimming::{compute_tile_size, SwimmingController};
 use crate::display::{toggle_monitor_in_selection, DisplayLayout};
 use crate::platform::windows::{
@@ -19,7 +20,7 @@ use crate::platform::windows::{
     set_start_with_windows, trim_working_set,
 };
 use crate::renderer::Renderer;
-use crate::settings::{AnimationMode, Settings, SettingsWindow};
+use crate::settings::{AnimationMode, CharacterKind, Settings, SettingsWindow};
 use crate::tray::{TrayAction, TrayIcon};
 use crate::window::OverlayWindow;
 
@@ -27,6 +28,7 @@ use crate::window::OverlayWindow;
 #[derive(Debug, Clone, Default)]
 pub struct RunOptions {
     pub config_path: PathBuf,
+    pub character_override: Option<CharacterKind>,
     pub mode_override: Option<AnimationMode>,
     pub monitor_override: Option<String>,
     pub run_duration_secs: Option<f64>,
@@ -61,6 +63,7 @@ pub struct App {
     config_path: PathBuf,
     layout: DisplayLayout,
     swimming: SwimmingController,
+    nautilus: NautilusController,
     user_paused: bool,
     fullscreen_paused: bool,
 }
@@ -68,6 +71,9 @@ pub struct App {
 impl App {
     pub fn initialize(opts: &RunOptions) -> Result<Self, String> {
         let mut settings = Settings::load(&opts.config_path);
+        if let Some(ch) = opts.character_override {
+            settings.character = ch;
+        }
         if let Some(m) = opts.mode_override {
             settings.animation_mode = m;
         }
@@ -92,7 +98,7 @@ impl App {
             settings.click_through,
         )?;
 
-        let (tile_w, tile_h) = compute_tile_size(&layout, settings.whale_scale);
+        let (tile_w, tile_h) = active_tile_size(&layout, &settings);
         let mut renderer = unsafe {
             Renderer::new_for_visual(
                 window.visual_raw_ptr(),
@@ -119,6 +125,7 @@ impl App {
             config_path: opts.config_path.clone(),
             layout,
             swimming: SwimmingController::new(),
+            nautilus: NautilusController::new(),
             user_paused: false,
             fullscreen_paused: false,
         })
@@ -256,28 +263,44 @@ impl App {
                 last_tick = now;
 
                 let frame_start = Instant::now();
-                let pose = self.swimming.update(dt, &self.settings, &self.layout);
-                if self.renderer.size() != pose.tile_size {
-                    self.renderer.resize(pose.tile_size.0, pose.tile_size.1);
-                }
-                if let Err(err) = self.renderer.render_frame(&pose, &self.settings) {
-                    error!("Render error: {err}");
-                } else {
-                    self.window
-                        .set_visual_offset(pose.tile_offset.0, pose.tile_offset.1);
-                    let elapsed_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
-                    frames_rendered += 1;
-                    // Trim one-time DX12 PSO compiler & startup pages right after warmup
-                    if frames_rendered == 5 {
-                        trim_working_set();
+                let render_res = match self.settings.character {
+                    CharacterKind::Whale => {
+                        let pose = self.swimming.update(dt, &self.settings, &self.layout);
+                        if self.renderer.size() != pose.tile_size {
+                            self.renderer.resize(pose.tile_size.0, pose.tile_size.1);
+                        }
+                        self.renderer
+                            .render_frame(&pose, &self.settings)
+                            .map(|()| pose.tile_offset)
                     }
-                    if frame_times_ms.len() < 10_000 {
-                        frame_times_ms.push(elapsed_ms);
+                    CharacterKind::Nautilus => {
+                        let pose = self.nautilus.update(dt, &self.settings, &self.layout);
+                        if self.renderer.size() != pose.tile_size {
+                            self.renderer.resize(pose.tile_size.0, pose.tile_size.1);
+                        }
+                        self.renderer
+                            .render_nautilus_frame(&pose, &self.settings)
+                            .map(|()| pose.tile_offset)
                     }
-                    if frames_rendered % 30 == 0 {
-                        let mb = process_working_set_bytes() as f64 / (1024.0 * 1024.0);
-                        if mb > peak_ram_mb {
-                            peak_ram_mb = mb;
+                };
+                match render_res {
+                    Err(err) => error!("Render error: {err}"),
+                    Ok((ox, oy)) => {
+                        self.window.set_visual_offset(ox, oy);
+                        let elapsed_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
+                        frames_rendered += 1;
+                        // Trim one-time DX12 PSO compiler & startup pages right after warmup
+                        if frames_rendered == 5 {
+                            trim_working_set();
+                        }
+                        if frame_times_ms.len() < 10_000 {
+                            frame_times_ms.push(elapsed_ms);
+                        }
+                        if frames_rendered % 30 == 0 {
+                            let mb = process_working_set_bytes() as f64 / (1024.0 * 1024.0);
+                            if mb > peak_ram_mb {
+                                peak_ram_mb = mb;
+                            }
                         }
                     }
                 }
@@ -346,7 +369,7 @@ impl App {
         );
         self.layout = new_layout;
         self.window.set_bounds(self.layout.bounds);
-        let (tile_w, tile_h) = compute_tile_size(&self.layout, self.settings.whale_scale);
+        let (tile_w, tile_h) = active_tile_size(&self.layout, &self.settings);
         self.renderer.resize(tile_w, tile_h);
         let (rects, rect_count) = self.layout.active_rects_normalized();
         self.renderer.set_active_monitor_rects(rects, rect_count);
@@ -371,6 +394,16 @@ impl App {
                 if self.user_paused {
                     trim_working_set();
                 }
+            }
+            TrayAction::SetCharacterWhale => {
+                let mut s = self.settings.clone();
+                s.character = CharacterKind::Whale;
+                self.apply_settings(s, true);
+            }
+            TrayAction::SetCharacterNautilus => {
+                let mut s = self.settings.clone();
+                s.character = CharacterKind::Nautilus;
+                self.apply_settings(s, true);
             }
             TrayAction::SetModeA => {
                 let mut s = self.settings.clone();
@@ -430,6 +463,7 @@ impl App {
         let monitor_changed = updated.monitor_selection != self.settings.monitor_selection;
         let startup_changed = updated.start_with_windows != self.settings.start_with_windows;
         let scale_changed = updated.whale_scale != self.settings.whale_scale;
+        let char_changed = updated.character != self.settings.character;
 
         self.window.set_always_on_top(updated.always_on_top);
         self.window.set_click_through(updated.click_through);
@@ -447,10 +481,11 @@ impl App {
 
         if monitor_changed {
             self.handle_display_change();
-        } else if scale_changed {
-            let (tile_w, tile_h) = compute_tile_size(&self.layout, self.settings.whale_scale);
+        } else if scale_changed || char_changed {
+            let (tile_w, tile_h) = active_tile_size(&self.layout, &self.settings);
             self.renderer.resize(tile_w, tile_h);
             let _ = self.window.commit_composition();
+            trim_working_set();
         }
 
         if persist {
@@ -458,5 +493,15 @@ impl App {
                 warn!("Failed to save config.toml: {err}");
             }
         }
+    }
+}
+
+fn active_tile_size(layout: &DisplayLayout, settings: &Settings) -> (u32, u32) {
+    match settings.character {
+        CharacterKind::Whale => compute_tile_size(layout, settings.whale_scale),
+        CharacterKind::Nautilus => (
+            NAUTILUS_TILE_W.min(layout.bounds.width.max(64) as u32),
+            NAUTILUS_TILE_H.min(layout.bounds.height.max(64) as u32),
+        ),
     }
 }

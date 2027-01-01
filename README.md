@@ -19,14 +19,22 @@ Built directly on **Win32**, **DirectComposition**, and **`wgpu` (DirectX 12 + W
 - Full 3D internal skeletal overlay: vertebral spine, dorsal neural processes, 16 pairs of curved 3D thoracic ribs, 3D skull/rostrum/mandible, flipper bone rays, and neon wireframe streamlines.
 - Perspective camera with smooth 3D trajectories that bank, glide toward and away from the viewer, and sweep seamlessly across both monitors.
 
+### Nautilus — Titan of the Depths (Optional Character)
+- Digital holographic wireframe + sheer Fresnel border style matching the Holographic Whale (domed 3-port diving helmet, overarching angular shoulder yoke, twin blazing molten-orange visor eyes, glowing turquoise armor seams, colossal ornate barbed anchor + linked chain).
+- **Q → W + E Mid-Flight Wall-Hook Combo**: Hooks to screen wall edges and activates **W (Titan's Wrath)** shield + **E (Riptide)** concentric water-geyser rings on the fly toward the wall.
+- **Open-Screen Abilities**: Performs standalone **W**, **E**, and **R (Depth Charge)** ultimate chasing and knocking up a randomly spawned crimson holographic minion creep.
+- **Starlight Walk Footsteps**: Leaves glowing 4-point starlight footprints, expanding cyan ripples, and dispersing stardust while walking.
+
 ---
 
 ## Screenshots
 
-| Mode | Rendered Preview | Transparent PNG |
+| Mode / Character | Rendered Preview | Transparent / Skill View |
 |---|---|---|
-| **Mode A (2D Side-View)** | ![Mode A 2D Side-View](screenshots/holowhale_mode_a_2d_preview.png) | [holowhale_mode_a_2d_transparent.png](screenshots/holowhale_mode_a_2d_transparent.png) |
-| **Mode B (3D Swimming)** | ![Mode B 3D Swimming](screenshots/holowhale_mode_b_3d_preview.png) | [holowhale_mode_b_3d_transparent.png](screenshots/holowhale_mode_b_3d_transparent.png) |
+| **Whale — Mode A (2D Side-View)** | ![Mode A 2D Side-View](screenshots/holowhale_mode_a_2d_preview.png) | [holowhale_mode_a_2d_transparent.png](screenshots/holowhale_mode_a_2d_transparent.png) |
+| **Whale — Mode B (3D Swimming)** | ![Mode B 3D Swimming](screenshots/holowhale_mode_b_3d_preview.png) | [holowhale_mode_b_3d_transparent.png](screenshots/holowhale_mode_b_3d_transparent.png) |
+| **Nautilus — Q → W + E Wall Hook** | ![Nautilus Q W E Combo](screenshots/nautilus_q_hook.png) | ![Nautilus Walk Stars](screenshots/nautilus_walk_stars.png) |
+| **Nautilus — R Depth Charge & Creep** | ![Nautilus R Depth Charge](screenshots/nautilus_r_depth_charge.png) | ![Nautilus E Riptide](screenshots/nautilus_e_riptide.png) |
 
 ---
 
@@ -110,6 +118,7 @@ target\release\HoloWhale.exe
 3. Right-click the cyan whale icon in the Windows system tray to:
    - **Hide / Show Whale** (suspends rendering completely when hidden)
    - **Pause / Resume Animation** (0.00% CPU while paused)
+   - Switch character between **Holographic Whale (Default)** and **Nautilus (Titan of the Depths)**
    - Switch between **Mode A: 2D Side-View** and **Mode B: 3D Swimming**
    - Pick active **Monitors** (`All Monitors`, toggle Monitor 1 / 2 / 3 / ..., or quick `Only Monitor N`)
    - Toggle **Click-Through** and **Always on Top**
@@ -119,7 +128,8 @@ target\release\HoloWhale.exe
 ### Command-Line Options
 ```text
 HoloWhale.exe [OPTIONS]
-  --mode <a|b>            Start in Mode A (2D side-view) or Mode B (3D swimming)
+  --character <whale|nautilus>  Select character (default: whale)
+  --mode <a|b>                  Start in Mode A (2D side-view) or Mode B (3D swimming)
   --monitors <spec>       Monitor selection: all, 1, 2, 3, 1,2, 2,3, 1,3, 1,2,3, or device names
   --config <path>         Path to config.toml
   --duration <seconds>    Run live overlay for N seconds then exit cleanly

@@ -35,6 +35,12 @@ use crate::window::WM_APP_SETTINGS_CHANGED;
 const SETTINGS_CLASS_NAME: &str = "HoloWhaleSettingsWindow";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CharacterKind {
+    Whale,
+    Nautilus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnimationMode {
     ModeA,
     ModeB,
@@ -61,6 +67,7 @@ impl ParticleDensity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub character: CharacterKind,
     pub animation_mode: AnimationMode,
     pub animation_speed: u32,
     pub whale_scale: u32,
@@ -77,6 +84,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            character: CharacterKind::Whale,
             animation_mode: AnimationMode::ModeA,
             animation_speed: 5,
             whale_scale: 100,
@@ -167,6 +175,7 @@ impl Settings {
 
 // --- Native Win32 Settings Window ---
 
+const ID_CHAR_COMBO: i32 = 100;
 const ID_MODE_COMBO: i32 = 101;
 const ID_SPEED_SLIDER: i32 = 102;
 const ID_SPEED_VALUE: i32 = 103;
@@ -276,9 +285,9 @@ impl SettingsWindow {
                 PCWSTR(title.as_ptr()),
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
                 160,
-                100,
+                80,
                 470,
-                510 + extra_mon_h,
+                546 + extra_mon_h,
                 None,
                 None,
                 hinstance,
@@ -447,6 +456,24 @@ unsafe fn populate_controls(
     let mut y = 16;
     let row = 36;
 
+    // 0. Character
+    make_label(18, y, 140, "Character:", 0);
+    make_combo(
+        165,
+        y,
+        255,
+        ID_CHAR_COMBO,
+        &[
+            "Holographic Whale (Default)".to_string(),
+            "Nautilus (Titan of the Depths)".to_string(),
+        ],
+        match settings.character {
+            CharacterKind::Whale => 0,
+            CharacterKind::Nautilus => 1,
+        },
+    );
+    y += row;
+
     // 1. Animation Mode
     make_label(18, y, 140, "Animation Mode:", 0);
     make_combo(
@@ -600,6 +627,11 @@ unsafe fn read_controls_into_settings(hwnd: HWND, monitors: &[MonitorInfo]) -> S
     };
 
     let mut s = Settings {
+        character: if combo_idx(ID_CHAR_COMBO) == 1 {
+            CharacterKind::Nautilus
+        } else {
+            CharacterKind::Whale
+        },
         animation_mode: if combo_idx(ID_MODE_COMBO) == 1 {
             AnimationMode::ModeB
         } else {
@@ -662,6 +694,13 @@ unsafe fn apply_settings_to_controls(hwnd: HWND, s: &Settings, monitor_count: us
         }
     };
 
+    set_combo(
+        ID_CHAR_COMBO,
+        match s.character {
+            CharacterKind::Whale => 0,
+            CharacterKind::Nautilus => 1,
+        },
+    );
     set_combo(
         ID_MODE_COMBO,
         match s.animation_mode {

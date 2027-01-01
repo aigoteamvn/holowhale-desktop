@@ -3,14 +3,16 @@
 //! settings persistence & clamping, swimming trajectories, and 2D/3D procedural
 //! whale geometry invariants.
 
+use holowhale::animation::nautilus::{NautilusAction, NautilusController};
 use holowhale::animation::swimming::SwimmingController;
 use holowhale::display::{
     is_monitor_selected, toggle_monitor_in_selection, DisplayLayout, MonitorInfo, VirtualBounds,
 };
+use holowhale::renderer::nautilus::NautilusMeshBuilder;
 use holowhale::renderer::particles::{build_particles_2d, build_particles_3d};
 use holowhale::renderer::whale_2d::build_whale_2d;
 use holowhale::renderer::whale_3d::build_whale_3d;
-use holowhale::settings::{AnimationMode, ParticleDensity, Settings};
+use holowhale::settings::{AnimationMode, CharacterKind, ParticleDensity, Settings};
 
 fn mock_monitor(
     name: &str,
@@ -185,6 +187,7 @@ fn three_monitor_subset_selection_and_non_adjacent_masking() {
 #[test]
 fn settings_sanitize_and_round_trip() {
     let mut s = Settings {
+        character: CharacterKind::Nautilus,
         animation_mode: AnimationMode::ModeB,
         animation_speed: 99,
         whale_scale: 10,
@@ -307,5 +310,90 @@ fn procedural_geometry_and_particle_presets_valid() {
         let p3 = build_particles_3d(density);
         assert_eq!(p2.len(), density.particle_count());
         assert_eq!(p3.len(), density.particle_count());
+    }
+}
+
+#[test]
+fn nautilus_q_wall_hook_and_open_screen_w_e_r_creep_abilities() {
+    let layout = DisplayLayout::from_monitors(
+        vec![
+            mock_monitor("\\\\.\\DISPLAY1", 0, 0, 2560, 1440, 96, true),
+            mock_monitor("\\\\.\\DISPLAY2", 2560, 0, 2560, 1440, 96, false),
+        ],
+        "All",
+    );
+    let mut settings = Settings::default();
+    settings.character = CharacterKind::Nautilus;
+    settings.animation_speed = 7;
+
+    let mut ctrl = NautilusController::new();
+    let mut saw_q_hook = false;
+    let mut saw_q_reel_w_e_combo = false;
+    let mut saw_walk_footsteps = false;
+    let mut saw_w = false;
+    let mut saw_e = false;
+    let mut saw_r_creep_knockup = false;
+    let mut builder = NautilusMeshBuilder::new();
+
+    for _ in 0..1800 {
+        let pose = ctrl.update(1.0 / 30.0, &settings, &layout);
+        if pose.action == NautilusAction::SkillQ && pose.anchor_world_px.is_some() {
+            saw_q_hook = true;
+            // Verify zero tile clipping: both Nautilus and Anchor must stay well inside the tile!
+            let tx0 = pose.tile_offset.0;
+            let ty0 = pose.tile_offset.1;
+            let tx1 = tx0 + pose.tile_size.0 as f32;
+            let ty1 = ty0 + pose.tile_size.1 as f32;
+            let anchor = pose.anchor_world_px.unwrap();
+            assert!(
+                pose.pos_px.x >= tx0 + 180.0 && pose.pos_px.x <= tx1 - 180.0
+                    && pose.pos_px.y >= ty0 + 140.0 && pose.pos_px.y <= ty1 - 140.0,
+                "Nautilus clipped tile bounds during Q: pos={:?}, tile=({tx0},{ty0})..({tx1},{ty1})",
+                pose.pos_px
+            );
+            assert!(
+                anchor.x >= tx0 + 140.0 && anchor.x <= tx1 - 140.0
+                    && anchor.y >= ty0 + 120.0 && anchor.y <= ty1 - 120.0,
+                "Q anchor clipped tile bounds: anchor={:?}, tile=({tx0},{ty0})..({tx1},{ty1})",
+                anchor
+            );
+        }
+        if pose.q_reeling && pose.w_shield_alpha > 0.15 && pose.e_wave_progress.is_some() {
+            saw_q_reel_w_e_combo = true;
+        }
+        if pose.action == NautilusAction::Walk && pose.footstep_count > 0 {
+            saw_walk_footsteps = true;
+        }
+        if pose.action == NautilusAction::SkillW && pose.w_shield_alpha > 0.2 {
+            saw_w = true;
+        }
+        if pose.action == NautilusAction::SkillE && pose.e_wave_progress.is_some() {
+            saw_e = true;
+        }
+        if pose.action == NautilusAction::SkillR && pose.creep.active && pose.creep.air_height_px > 20.0 {
+            saw_r_creep_knockup = true;
+        }
+    }
+
+    assert!(saw_q_hook, "Nautilus should cast Q Dredge Line to a screen wall");
+    assert!(saw_q_reel_w_e_combo, "Nautilus should pop W and E on the fly while reeling along Q");
+    assert!(saw_walk_footsteps, "Nautilus should leave starlight footsteps while walking");
+    assert!(saw_w, "Nautilus should cast W Titan's Wrath when away from wall/corner");
+    assert!(saw_e, "Nautilus should cast E Riptide when away from wall/corner");
+    assert!(saw_r_creep_knockup, "Nautilus should cast R Depth Charge and knock up a spawned creep");
+
+    // Verify 3D procedural geometry & VFX build cleanly for every action
+    for act in [
+        NautilusAction::Walk,
+        NautilusAction::SkillQ,
+        NautilusAction::SkillW,
+        NautilusAction::SkillE,
+        NautilusAction::SkillR,
+    ] {
+        ctrl.set_snapshot_action(act, 0.62, &layout);
+        let pose = ctrl.update(0.016, &settings, &layout);
+        builder.build(&pose);
+        assert!(builder.solid_verts.len() > 500);
+        assert!(builder.solid_indices.len() > 1500);
     }
 }

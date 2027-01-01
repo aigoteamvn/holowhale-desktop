@@ -12,6 +12,7 @@ use wgpu::{
     VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
 };
 
+use crate::renderer::nautilus::NautilusVertex;
 use crate::renderer::particles::{ParticleInstance, QuadVertex};
 use crate::renderer::whale_3d::{LineVertex, MeshVertex};
 
@@ -21,14 +22,19 @@ const WHALE_MESH_WGSL: &str = include_str!("../../assets/shaders/whale_mesh.wgsl
 const SKELETON_WGSL: &str = include_str!("../../assets/shaders/skeleton.wgsl");
 const PARTICLES_WGSL: &str = include_str!("../../assets/shaders/particles.wgsl");
 const BLOOM_WGSL: &str = include_str!("../../assets/shaders/bloom.wgsl");
+const NAUTILUS_WGSL: &str = include_str!("../../assets/shaders/nautilus.wgsl");
 
 pub struct Pipelines {
     pub frame_bgl: BindGroupLayout,
+    pub nautilus_bgl: BindGroupLayout,
     pub bloom_src_bgl: BindGroupLayout,
     pub bloom_aux_bgl: BindGroupLayout,
     pub whale_mesh: RenderPipeline,
     pub skeleton: RenderPipeline,
     pub particles: RenderPipeline,
+    pub nautilus_solid: RenderPipeline,
+    pub nautilus_lines: RenderPipeline,
+    pub nautilus_vfx: RenderPipeline,
     pub bloom_downsample: RenderPipeline,
     pub bloom_blur: RenderPipeline,
     pub bloom_composite: RenderPipeline,
@@ -372,13 +378,158 @@ impl Pipelines {
             swapchain_format,
         );
 
+        // 5. Nautilus Solid 3D Armor + Translucent Q/W/E/R VFX Pipelines
+        let nautilus_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("NautilusUniforms BGL"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let naut_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("Nautilus Pipeline Layout"),
+            bind_group_layouts: &[&nautilus_bgl],
+            push_constant_ranges: &[],
+        });
+        let naut_mod = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("nautilus.wgsl"),
+            source: ShaderSource::Wgsl(NAUTILUS_WGSL.into()),
+        });
+        let naut_vb_layout = VertexBufferLayout {
+            array_stride: size_of::<NautilusVertex>() as u64,
+            step_mode: VertexStepMode::Vertex,
+            attributes: &[
+                VertexAttribute {
+                    format: VertexFormat::Float32x3,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                VertexAttribute {
+                    format: VertexFormat::Float32x3,
+                    offset: 12,
+                    shader_location: 1,
+                },
+                VertexAttribute {
+                    format: VertexFormat::Float32x3,
+                    offset: 24,
+                    shader_location: 2,
+                },
+                VertexAttribute {
+                    format: VertexFormat::Float32x4,
+                    offset: 36,
+                    shader_location: 3,
+                },
+            ],
+        };
+
+        let nautilus_solid = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Nautilus Holo Shell Pipeline"),
+            layout: Some(&naut_layout),
+            vertex: VertexState {
+                module: &naut_mod,
+                entry_point: Some("vs_main"),
+                buffers: &[naut_vb_layout.clone()],
+                compilation_options: PipelineCompilationOptions::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &naut_mod,
+                entry_point: Some("fs_main"),
+                targets: &[Some(ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(holo_additive_blend),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: PipelineCompilationOptions::default(),
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                front_face: FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let nautilus_lines = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Nautilus Neon Border Pipeline"),
+            layout: Some(&naut_layout),
+            vertex: VertexState {
+                module: &naut_mod,
+                entry_point: Some("vs_main"),
+                buffers: &[naut_vb_layout.clone()],
+                compilation_options: PipelineCompilationOptions::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &naut_mod,
+                entry_point: Some("fs_main"),
+                targets: &[Some(ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(holo_additive_blend),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: PipelineCompilationOptions::default(),
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let nautilus_vfx = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Nautilus VFX & Spark Pipeline"),
+            layout: Some(&naut_layout),
+            vertex: VertexState {
+                module: &naut_mod,
+                entry_point: Some("vs_main"),
+                buffers: &[naut_vb_layout],
+                compilation_options: PipelineCompilationOptions::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &naut_mod,
+                entry_point: Some("fs_main"),
+                targets: &[Some(ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(holo_additive_blend),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: PipelineCompilationOptions::default(),
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                front_face: FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         Self {
             frame_bgl,
+            nautilus_bgl,
             bloom_src_bgl,
             bloom_aux_bgl,
             whale_mesh,
             skeleton,
             particles,
+            nautilus_solid,
+            nautilus_lines,
+            nautilus_vfx,
             bloom_downsample,
             bloom_blur,
             bloom_composite,
