@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_QUIT,
 };
 
+use crate::animation::amumu::{AmumuController, AMUMU_TILE_H, AMUMU_TILE_W};
 use crate::animation::nautilus::{NautilusController, NAUTILUS_TILE_H, NAUTILUS_TILE_W};
 use crate::animation::swimming::{compute_tile_size, SwimmingController};
 use crate::display::{toggle_monitor_in_selection, DisplayLayout};
@@ -64,6 +65,7 @@ pub struct App {
     layout: DisplayLayout,
     swimming: SwimmingController,
     nautilus: NautilusController,
+    amumu: AmumuController,
     user_paused: bool,
     fullscreen_paused: bool,
 }
@@ -126,6 +128,7 @@ impl App {
             layout,
             swimming: SwimmingController::new(),
             nautilus: NautilusController::new(),
+            amumu: AmumuController::new(),
             user_paused: false,
             fullscreen_paused: false,
         })
@@ -282,6 +285,15 @@ impl App {
                             .render_nautilus_frame(&pose, &self.settings)
                             .map(|()| pose.tile_offset)
                     }
+                    CharacterKind::Amumu => {
+                        let pose = self.amumu.update(dt, &self.settings, &self.layout);
+                        if self.renderer.size() != pose.tile_size {
+                            self.renderer.resize(pose.tile_size.0, pose.tile_size.1);
+                        }
+                        self.renderer
+                            .render_amumu_frame(&pose, &self.settings)
+                            .map(|()| pose.tile_offset)
+                    }
                 };
                 match render_res {
                     Err(err) => error!("Render error: {err}"),
@@ -405,6 +417,11 @@ impl App {
                 s.character = CharacterKind::Nautilus;
                 self.apply_settings(s, true);
             }
+            TrayAction::SetCharacterAmumu => {
+                let mut s = self.settings.clone();
+                s.character = CharacterKind::Amumu;
+                self.apply_settings(s, true);
+            }
             TrayAction::SetModeA => {
                 let mut s = self.settings.clone();
                 s.animation_mode = AnimationMode::ModeA;
@@ -502,6 +519,10 @@ fn active_tile_size(layout: &DisplayLayout, settings: &Settings) -> (u32, u32) {
         CharacterKind::Nautilus => (
             NAUTILUS_TILE_W.min(layout.bounds.width.max(64) as u32),
             NAUTILUS_TILE_H.min(layout.bounds.height.max(64) as u32),
+        ),
+        CharacterKind::Amumu => (
+            AMUMU_TILE_W.min(layout.bounds.width.max(64) as u32),
+            AMUMU_TILE_H.min(layout.bounds.height.max(64) as u32),
         ),
     }
 }

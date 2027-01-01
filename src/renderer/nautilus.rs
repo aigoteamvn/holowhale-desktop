@@ -752,7 +752,7 @@ impl NautilusMeshBuilder {
     /// Digital Holographic Crimson Minion Creep (neon wireframe robe, pointed wizard hood,
     /// glowing eyes, staff & neon red health bar!).
     #[allow(clippy::too_many_arguments)]
-    fn build_digital_creep(
+    pub(crate) fn build_digital_creep(
         &mut self,
         pos: Vec2,
         air_height: f32,
@@ -822,7 +822,7 @@ impl NautilusMeshBuilder {
 
     // --- Digital Holographic Geometric Helpers ---
 
-    fn push_line_xform(&mut self, xform: Mat4, a: Vec3, b: Vec3, color: [f32; 3], glow: f32, alpha: f32) {
+    pub(crate) fn push_line_xform(&mut self, xform: Mat4, a: Vec3, b: Vec3, color: [f32; 3], glow: f32, alpha: f32) {
         let pa = (xform * a.extend(1.0)).truncate();
         let pb = (xform * b.extend(1.0)).truncate();
         let props = [glow.max(0.6), alpha, 0.0, 1.0];
@@ -840,7 +840,7 @@ impl NautilusMeshBuilder {
         });
     }
 
-    fn push_wire_ring(&mut self, xform: Mat4, rx: f32, rz: f32, segs: usize, color: [f32; 3], glow: f32, alpha: f32) {
+    pub(crate) fn push_wire_ring(&mut self, xform: Mat4, rx: f32, rz: f32, segs: usize, color: [f32; 3], glow: f32, alpha: f32) {
         for i in 0..segs {
             let a0 = (i as f32 / segs as f32) * TAU;
             let a1 = ((i + 1) as f32 / segs as f32) * TAU;
@@ -850,11 +850,11 @@ impl NautilusMeshBuilder {
         }
     }
 
-    fn push_wire_circle_xy(&mut self, xform: Mat4, r: f32, segs: usize, color: [f32; 3], glow: f32, alpha: f32) {
+    pub(crate) fn push_wire_circle_xy(&mut self, xform: Mat4, r: f32, segs: usize, color: [f32; 3], glow: f32, alpha: f32) {
         self.push_wire_ellipse_xy(xform, r, r, segs, color, glow, alpha);
     }
 
-    fn push_wire_ellipse_xy(&mut self, xform: Mat4, rx: f32, ry: f32, segs: usize, color: [f32; 3], glow: f32, alpha: f32) {
+    pub(crate) fn push_wire_ellipse_xy(&mut self, xform: Mat4, rx: f32, ry: f32, segs: usize, color: [f32; 3], glow: f32, alpha: f32) {
         for i in 0..segs {
             let a0 = (i as f32 / segs as f32) * TAU;
             let a1 = ((i + 1) as f32 / segs as f32) * TAU;
@@ -865,7 +865,7 @@ impl NautilusMeshBuilder {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_wire_limb(&mut self, xform: Mat4, a: Vec3, b: Vec3, ra: f32, rb: f32, col_a: [f32; 3], col_b: [f32; 3], glow: f32) {
+    pub(crate) fn push_wire_limb(&mut self, xform: Mat4, a: Vec3, b: Vec3, ra: f32, rb: f32, col_a: [f32; 3], col_b: [f32; 3], glow: f32) {
         let axis = b - a;
         let len = axis.length();
         if len < 1e-5 {
@@ -893,7 +893,7 @@ impl NautilusMeshBuilder {
     }
 
     /// Crisp 4-point starlight digital particle rendered in `vfx_verts`.
-    fn push_spark_2d(&mut self, center: Vec2, radius: f32, color: [f32; 3], glow: f32, alpha: f32) {
+    pub(crate) fn push_spark_2d(&mut self, center: Vec2, radius: f32, color: [f32; 3], glow: f32, alpha: f32) {
         let base = self.vfx_verts.len() as u32;
         let z = 0.22;
         let props = [glow.max(0.8), alpha, 0.0, 1.0];
@@ -914,7 +914,7 @@ impl NautilusMeshBuilder {
         self.vfx_indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
-    fn push_vfx_quad_2d(&mut self, center: Vec2, w: f32, h: f32, color: [f32; 3], glow: f32, alpha: f32) {
+    pub(crate) fn push_vfx_quad_2d(&mut self, center: Vec2, w: f32, h: f32, color: [f32; 3], glow: f32, alpha: f32) {
         let base = self.vfx_verts.len() as u32;
         let hw = w * 0.5;
         let hh = h * 0.5;
@@ -930,7 +930,7 @@ impl NautilusMeshBuilder {
         self.vfx_indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
-    fn push_holo_quad(&mut self, xform: Mat4, a: Vec3, b: Vec3, c: Vec3, d: Vec3, color: [f32; 3], alpha: f32) {
+    pub(crate) fn push_holo_quad(&mut self, xform: Mat4, a: Vec3, b: Vec3, c: Vec3, d: Vec3, color: [f32; 3], alpha: f32) {
         let base = self.solid_verts.len() as u32;
         let props = [0.0, alpha, 0.8, 2.2];
         for p in [a, b, c, d] {
@@ -946,7 +946,7 @@ impl NautilusMeshBuilder {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_holo_ellipsoid(&mut self, xform: Mat4, radii: Vec3, segs: usize, rings: usize, color: [f32; 3], alpha: f32, rim_pow: f32) {
+    pub(crate) fn push_holo_ellipsoid(&mut self, xform: Mat4, radii: Vec3, segs: usize, rings: usize, color: [f32; 3], alpha: f32, rim_pow: f32) {
         let base = self.solid_verts.len() as u32;
         let props = [0.0, alpha, 1.0, rim_pow];
         for r in 0..=rings {
@@ -979,7 +979,7 @@ impl NautilusMeshBuilder {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_holo_cylinder(&mut self, xform: Mat4, a: Vec3, b: Vec3, ra: f32, rb: f32, segs: usize, color: [f32; 3], alpha: f32, rim_pow: f32) {
+    pub(crate) fn push_holo_cylinder(&mut self, xform: Mat4, a: Vec3, b: Vec3, ra: f32, rb: f32, segs: usize, color: [f32; 3], alpha: f32, rim_pow: f32) {
         let axis = b - a;
         let len = axis.length();
         if len < 1e-5 {
@@ -1018,7 +1018,7 @@ impl NautilusMeshBuilder {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_vfx_ellipsoid(&mut self, xform: Mat4, radii: Vec3, segs: usize, rings: usize, color: [f32; 3], glow: f32, alpha: f32) {
+    pub(crate) fn push_vfx_ellipsoid(&mut self, xform: Mat4, radii: Vec3, segs: usize, rings: usize, color: [f32; 3], glow: f32, alpha: f32) {
         let base = self.vfx_verts.len() as u32;
         let props = [glow.max(0.8), alpha, 0.0, 1.0];
         for r in 0..=rings {
@@ -1050,7 +1050,7 @@ impl NautilusMeshBuilder {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_vfx_cone(&mut self, xform: Mat4, a: Vec3, b: Vec3, ra: f32, rb: f32, segs: usize, color: [f32; 3], glow: f32, alpha: f32) {
+    pub(crate) fn push_vfx_cone(&mut self, xform: Mat4, a: Vec3, b: Vec3, ra: f32, rb: f32, segs: usize, color: [f32; 3], glow: f32, alpha: f32) {
         let axis = b - a;
         let len = axis.length();
         if len < 1e-5 {

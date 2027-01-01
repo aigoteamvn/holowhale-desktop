@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
+use holowhale::animation::amumu::{AmumuAction, AmumuController, AMUMU_TILE_H, AMUMU_TILE_W};
 use holowhale::animation::nautilus::{NautilusAction, NautilusController, NAUTILUS_TILE_H, NAUTILUS_TILE_W};
 use holowhale::animation::swimming::SwimmingController;
 use holowhale::app::{App, RunOptions};
@@ -32,6 +33,8 @@ fn main() -> ExitCode {
     let mut monitor_override: Option<String> = None;
     let mut duration_secs: Option<f64> = None;
     let mut screenshot_dir: Option<PathBuf> = None;
+    let mut promo_dir: Option<PathBuf> = None;
+    let mut promo_amumu_dir: Option<PathBuf> = None;
     let mut benchmark_secs: Option<f64> = None;
     let mut config_path = Settings::default_config_path();
 
@@ -43,8 +46,9 @@ fn main() -> ExitCode {
                 match args[i].to_ascii_lowercase().as_str() {
                     "whale" | "default" => character_override = Some(CharacterKind::Whale),
                     "nautilus" | "naut" => character_override = Some(CharacterKind::Nautilus),
+                    "amumu" | "mummy" => character_override = Some(CharacterKind::Amumu),
                     other => {
-                        error!("Unknown --character value '{other}' (expected 'whale' or 'nautilus')");
+                        error!("Unknown --character value '{other}' (expected 'whale', 'nautilus', or 'amumu')");
                         return ExitCode::FAILURE;
                     }
                 }
@@ -76,6 +80,14 @@ fn main() -> ExitCode {
                 i += 1;
                 screenshot_dir = Some(PathBuf::from(&args[i]));
             }
+            "--export-promo" if i + 1 < args.len() => {
+                i += 1;
+                promo_dir = Some(PathBuf::from(&args[i]));
+            }
+            "--export-promo-amumu" if i + 1 < args.len() => {
+                i += 1;
+                promo_amumu_dir = Some(PathBuf::from(&args[i]));
+            }
             "--benchmark" if i + 1 < args.len() => {
                 i += 1;
                 benchmark_secs = args[i].parse::<f64>().ok();
@@ -94,6 +106,26 @@ fn main() -> ExitCode {
             Ok(()) => return ExitCode::SUCCESS,
             Err(err) => {
                 error!("Screenshot capture failed: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if let Some(dir) = promo_dir {
+        match export_promo_sequences(&dir) {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(err) => {
+                error!("Promo export failed: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if let Some(dir) = promo_amumu_dir {
+        match export_promo_amumu(&dir) {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(err) => {
+                error!("Amumu promo export failed: {err}");
                 return ExitCode::FAILURE;
             }
         }
@@ -200,6 +232,164 @@ fn capture_mode_screenshots(out_dir: &PathBuf) -> Result<(), String> {
         info!("Saved {}", preview_path.display());
     }
 
+    // Also render Amumu SitSad / Q Bandage / W+E Tantrum / R Curse showcase screenshots!
+    renderer.resize(AMUMU_TILE_W, AMUMU_TILE_H);
+    let mut amumu = AmumuController::new();
+    let mut amumu_settings = Settings::default();
+    amumu_settings.character = CharacterKind::Amumu;
+    amumu_settings.glow_intensity = 85;
+    amumu_settings.whale_scale = 115;
+    for (act, prog, tag) in [
+        (AmumuAction::SitSad, 0.45, "amumu_sit_sad"),
+        (AmumuAction::ComboQ1, 0.56, "amumu_q_bandage"),
+        (AmumuAction::ComboE, 0.48, "amumu_w_e_tantrum"),
+        (AmumuAction::ComboR, 0.52, "amumu_r_curse"),
+    ] {
+        amumu.set_snapshot_action(act, prog, &layout);
+        let pose = amumu.update(0.016, &amumu_settings, &layout);
+        let preview_path = out_dir.join(format!("{tag}.png"));
+        renderer.render_amumu_to_png(&pose, &amumu_settings, &preview_path, true)?;
+        info!("Saved {}", preview_path.display());
+    }
+
+    Ok(())
+}
+
+fn export_promo_sequences(out_dir: &PathBuf) -> Result<(), String> {
+    use std::io::{BufWriter, Write};
+
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", out_dir.display()))?;
+    let layout = DisplayLayout::detect("All");
+
+    // 1. Export Whale 15.0s @ 30fps (450 frames @ 960x540 premultiplied RGBA):
+    //    0..225 = Mode A (2D side-view), 225..450 = Mode B (3D turning toward/away from viewer)
+    let (ww, wh) = (960u32, 540u32);
+    let mut renderer = Renderer::new_headless(ww, wh, AnimationMode::ModeA, ParticleDensity::High)?;
+    let mut swimming = SwimmingController::new();
+    let mut whale_settings = Settings::default();
+    whale_settings.particle_density = ParticleDensity::High;
+    whale_settings.glow_intensity = 90;
+    whale_settings.whale_scale = 120;
+    whale_settings.animation_speed = 6;
+
+    let whale_path = out_dir.join("whale_960x540_rgba.bin");
+    let mut whale_file = BufWriter::new(
+        std::fs::File::create(&whale_path).map_err(|e| format!("Create {}: {e}", whale_path.display()))?,
+    );
+    swimming.set_snapshot_state(AnimationMode::ModeA, &layout);
+    for f in 0..450u32 {
+        if f == 225 {
+            whale_settings.animation_mode = AnimationMode::ModeB;
+            whale_settings.animation_speed = 7;
+            swimming.set_snapshot_state(AnimationMode::ModeB, &layout);
+        }
+        let pose = swimming.update(1.0 / 30.0, &whale_settings, &layout);
+        let rgba = renderer.render_whale_premul_rgba(&pose, &whale_settings)?;
+        whale_file.write_all(&rgba).map_err(|e| format!("Write whale frame: {e}"))?;
+    }
+    whale_file.flush().map_err(|e| format!("Flush whale: {e}"))?;
+    info!("Exported 450 Whale DX12 frames -> {}", whale_path.display());
+
+    // 2. Export Nautilus 15.0s @ 30fps (450 frames @ 960x656 premultiplied RGBA):
+    //    Exact choreographed viral sequence:
+    //    0..150 (5.0s): Q wall-hook -> impact -> mid-flight W shield + E Riptide combo!
+    //    150..225 (2.5s): Walk patrol leaving glowing starlight footsteps!
+    //    225..365 (4.7s): R Depth Charge lock-on -> 7 geysers -> creep knockup explosion!
+    //    365..450 (2.8s): Heroic W Shield + E Riptide finale!
+    let (nw, nh) = (960u32, 656u32);
+    renderer.resize(nw, nh);
+    let mut naut = NautilusController::new();
+    let mut naut_settings = Settings::default();
+    naut_settings.character = CharacterKind::Nautilus;
+    naut_settings.glow_intensity = 90;
+    naut_settings.whale_scale = 115;
+    naut_settings.animation_speed = 4;
+
+    let naut_path = out_dir.join("nautilus_960x656_rgba.bin");
+    let mut naut_file = BufWriter::new(
+        std::fs::File::create(&naut_path).map_err(|e| format!("Create {}: {e}", naut_path.display()))?,
+    );
+    for f in 0..450u32 {
+        match f {
+            0 => naut.set_snapshot_action(NautilusAction::SkillQ, 0.02, &layout),
+            85 => naut.set_snapshot_action(NautilusAction::Walk, 0.02, &layout),
+            155 => naut.set_snapshot_action(NautilusAction::SkillR, 0.02, &layout),
+            265 => naut.set_snapshot_action(NautilusAction::SkillQ, 0.02, &layout),
+            355 => naut.set_snapshot_action(NautilusAction::SkillW, 0.02, &layout),
+            385 => naut.set_snapshot_action(NautilusAction::SkillE, 0.02, &layout),
+            _ => {}
+        }
+        let pose = naut.update(1.0 / 30.0, &naut_settings, &layout);
+        let rgba = renderer.render_nautilus_premul_rgba(&pose, &naut_settings)?;
+        naut_file.write_all(&rgba).map_err(|e| format!("Write nautilus frame: {e}"))?;
+    }
+    naut_file.flush().map_err(|e| format!("Flush nautilus: {e}"))?;
+    info!("Exported 450 Nautilus DX12 frames -> {}", naut_path.display());
+
+    Ok(())
+}
+
+fn export_promo_amumu(out_dir: &PathBuf) -> Result<(), String> {
+    use std::io::{BufWriter, Write};
+
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", out_dir.display()))?;
+    let layout = DisplayLayout::detect("All");
+
+    // Export Amumu 15.0s @ 30fps (450 frames @ 960x656 premultiplied RGBA):
+    // Runs Amumu's real autonomous sequence starting from splash-art SitSad ->
+    // Walk/ExcitedHop -> W Despair -> Q1 -> Auto1 (Curse) -> E Tantrum ->
+    // R Curse of the Sad Mummy -> Auto2 -> Q2 -> Sulk/SitSad!
+    let (aw, ah) = (960u32, 656u32);
+    let mut renderer = Renderer::new_headless(aw, ah, AnimationMode::ModeA, ParticleDensity::Medium)?;
+    let mut amumu = AmumuController::new();
+    let mut settings = Settings::default();
+    settings.character = CharacterKind::Amumu;
+    settings.glow_intensity = 90;
+    settings.whale_scale = 120;
+    settings.animation_speed = 4;
+
+    let out_path = out_dir.join("amumu_960x656_rgba.bin");
+    let mut out_file = BufWriter::new(
+        std::fs::File::create(&out_path).map_err(|e| format!("Create {}: {e}", out_path.display()))?,
+    );
+    let mut meta_file = BufWriter::new(
+        std::fs::File::create(out_dir.join("amumu_timeline.csv"))
+            .map_err(|e| format!("Create timeline csv: {e}"))?,
+    );
+    let _ = writeln!(meta_file, "frame,action,q_charges,w_on,e_on,r_on,cursed");
+
+    // Choreograph exact viral timing so every single skill & cute idle lands on beat!
+    //   0..72   (2.4s): SitSad splash-art pose (chin in hand + floating runes & tears)
+    //  72..126  (1.8s): Walk leaving glowing starlight + teardrop footsteps
+    // 126..450 (10.8s): Full authentic combo via state machine:
+    //                   ExcitedHop -> W -> Q1 -> Auto1 (Curse) -> E -> R -> Auto2 -> Q2 -> Sulk!
+    for f in 0..450u32 {
+        match f {
+            0 => amumu.set_snapshot_action(AmumuAction::SitSad, 0.02, &layout),
+            72 => amumu.set_snapshot_action(AmumuAction::Walk, 0.05, &layout),
+            126 => amumu.set_snapshot_action(AmumuAction::SitSad, 0.99, &layout),
+            _ => {}
+        }
+        let pose = amumu.update(1.0 / 30.0, &settings, &layout);
+        let cursed = pose.creeps.iter().any(|c| c.active && c.curse_timer > 0.1);
+        let _ = writeln!(
+            meta_file,
+            "{f},{:?},{},{},{},{},{}",
+            pose.action,
+            pose.q_charges,
+            u8::from(pose.w_despair_alpha > 0.2),
+            u8::from(pose.e_tantrum_progress.is_some()),
+            u8::from(pose.r_curse_progress.is_some()),
+            u8::from(cursed),
+        );
+        let rgba = renderer.render_amumu_premul_rgba(&pose, &settings)?;
+        out_file.write_all(&rgba).map_err(|e| format!("Write amumu frame: {e}"))?;
+    }
+    let _ = meta_file.flush();
+    out_file.flush().map_err(|e| format!("Flush amumu: {e}"))?;
+    info!("Exported 450 Amumu DX12 frames -> {}", out_path.display());
     Ok(())
 }
 
@@ -271,16 +461,16 @@ fn run_benchmark_suite(secs_per_case: f64, config_path: PathBuf) -> Result<(), S
 
 fn print_help() {
     println!(
-        "HoloWhale Desktop v1.2.0\n\
+        "HoloWhale Desktop v1.3.0\n\
          Usage: HoloWhale.exe [OPTIONS]\n\n\
          Options:\n\
-         \t--character <whale|nautilus>  Select character (default: whale)\n\
-         \t--mode <a|b>                  Start in Mode A (2D side-view) or Mode B (3D swimming)\n\
-         \t--monitors <spec>       Monitor selection: all, 1, 2, 3, 1,2, 2,3, 1,2,3, or device names\n\
-         \t--config <path>         Path to config.toml\n\
-         \t--duration <seconds>    Run live overlay for N seconds then exit cleanly\n\
-         \t--screenshot <dir>      Render Mode A and Mode B verification PNGs into <dir>\n\
-         \t--benchmark <seconds>   Run live DirectComposition DX12 benchmark suite\n\
-         \t-h, --help              Show this help"
+         \t--character <whale|nautilus|amumu>  Select character (default: whale)\n\
+         \t--mode <a|b>                        Start in Mode A (2D side-view) or Mode B (3D swimming)\n\
+         \t--monitors <spec>                   Monitor selection: all, 1, 2, 3, 1,2, 2,3, 1,2,3, or device names\n\
+         \t--config <path>                     Path to config.toml\n\
+         \t--duration <seconds>                Run live overlay for N seconds then exit cleanly\n\
+         \t--screenshot <dir>                  Render character verification PNGs into <dir>\n\
+         \t--benchmark <seconds>               Run live DirectComposition DX12 benchmark suite\n\
+         \t-h, --help                          Show this help"
     );
 }

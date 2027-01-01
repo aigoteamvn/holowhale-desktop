@@ -1,8 +1,21 @@
 # HoloWhale Desktop
 
-A lightweight, native Rust Windows desktop overlay that renders an animated, holographic, bioluminescent whale swimming transparently across single or dual external monitors.
+A lightweight, native Rust Windows desktop overlay (**~20 MB RAM, < 1% CPU**) that renders animated holographic characters — **Holographic Whale**, **Nautilus**, and **Amumu** — transparently across single, dual, or triple external monitors.
 
 Built directly on **Win32**, **DirectComposition**, and **`wgpu` (DirectX 12 + WGSL)** — no Electron, no browser engine, no opaque window box, and no wallpaper replacement.
+
+---
+
+## Live Video Demos (Click Any Video for Full 1080p HD + Sound)
+
+| Holographic Whale (Default) | Nautilus (Titan of the Depths) | Amumu (The Sad Mummy) |
+| :---: | :---: | :---: |
+| [![HoloWhale Demo](marketing/preview_whale.gif)](marketing/HoloWhale_Viral_Short.mp4) | [![Nautilus Demo](marketing/preview_nautilus.gif)](marketing/HoloNautilus_Viral_Short.mp4) | [![Amumu Demo](marketing/preview_amumu.gif)](marketing/HoloAmumu_Viral_Short.mp4) |
+| [▶ **Watch Full HD Video (MP4)**](marketing/HoloWhale_Viral_Short.mp4) | [▶ **Watch Full HD Video (MP4)**](marketing/HoloNautilus_Viral_Short.mp4) | [▶ **Watch Full HD Video (MP4)**](marketing/HoloAmumu_Viral_Short.mp4) |
+| 2D & 3D Swimming • 12,000 GPU Particles | Q Wall Hook → W/E Mid-Flight • R Creep Ult | Passive Curse • W/Q1/E/R/Q2 Lockdown + Cute Idles |
+
+> **Ready-to-share vertical 9:16 marketing videos (`1080×1920`, 30 FPS, with sound)** are stored in [`marketing/`](marketing/):
+> [`HoloWhale_Viral_Short.mp4`](marketing/HoloWhale_Viral_Short.mp4) · [`HoloNautilus_Viral_Short.mp4`](marketing/HoloNautilus_Viral_Short.mp4) · [`HoloAmumu_Viral_Short.mp4`](marketing/HoloAmumu_Viral_Short.mp4)
 
 ---
 
@@ -25,6 +38,11 @@ Built directly on **Win32**, **DirectComposition**, and **`wgpu` (DirectX 12 + W
 - **Open-Screen Abilities**: Performs standalone **W**, **E**, and **R (Depth Charge)** ultimate chasing and knocking up a randomly spawned crimson holographic minion creep.
 - **Starlight Walk Footsteps**: Leaves glowing 4-point starlight footprints, expanding cyan ripples, and dispersing stardust while walking.
 
+### Amumu — The Sad Mummy (Optional Character)
+- Digital holographic emerald-mint bandage wireframe + sheer Fresnel border shell, floating head-bandage loop, glowing warm golden-yellow sad eyes, shimmering cyan teardrops, and floating Egyptian runes.
+- **Full All-In Lockdown Combo on Spawned Creeps**: **W (Despair)** glowing tear pool → **Q1 (Bandage Toss, 2 charges)** stun & pull → **Auto-Attack** applying **Passive (Cursed Touch)** → **E (Tantrum)** radial shockwave → **R (Curse of the Sad Mummy)** Egyptian mandala entangling & stunning all nearby creeps → **Auto-Attack** → **Q2** 2nd bandage charge chain.
+- **Cute Desktop Behaviors**: Splash-art `SitSad` idle (chin in hand with floating cyan runes & palm magic), `ExcitedHop` when creeps spawn, `Sulk` when they fade away, and bouncy `Walk` leaving starlight + teardrop footsteps.
+
 ---
 
 ## Screenshots
@@ -35,6 +53,8 @@ Built directly on **Win32**, **DirectComposition**, and **`wgpu` (DirectX 12 + W
 | **Whale — Mode B (3D Swimming)** | ![Mode B 3D Swimming](screenshots/holowhale_mode_b_3d_preview.png) | [holowhale_mode_b_3d_transparent.png](screenshots/holowhale_mode_b_3d_transparent.png) |
 | **Nautilus — Q → W + E Wall Hook** | ![Nautilus Q W E Combo](screenshots/nautilus_q_hook.png) | ![Nautilus Walk Stars](screenshots/nautilus_walk_stars.png) |
 | **Nautilus — R Depth Charge & Creep** | ![Nautilus R Depth Charge](screenshots/nautilus_r_depth_charge.png) | ![Nautilus E Riptide](screenshots/nautilus_e_riptide.png) |
+| **Amumu — SitSad & Q Bandage Toss** | ![Amumu SitSad](screenshots/amumu_sit_sad.png) | ![Amumu Q Bandage Toss](screenshots/amumu_q_bandage.png) |
+| **Amumu — W/E Tantrum & R Curse** | ![Amumu W E Tantrum](screenshots/amumu_w_e_tantrum.png) | ![Amumu R Curse](screenshots/amumu_r_curse.png) |
 
 ---
 
@@ -118,7 +138,7 @@ target\release\HoloWhale.exe
 3. Right-click the cyan whale icon in the Windows system tray to:
    - **Hide / Show Whale** (suspends rendering completely when hidden)
    - **Pause / Resume Animation** (0.00% CPU while paused)
-   - Switch character between **Holographic Whale (Default)** and **Nautilus (Titan of the Depths)**
+   - Switch character between **Holographic Whale (Default)**, **Nautilus (Titan of the Depths)**, and **Amumu (The Sad Mummy)**
    - Switch between **Mode A: 2D Side-View** and **Mode B: 3D Swimming**
    - Pick active **Monitors** (`All Monitors`, toggle Monitor 1 / 2 / 3 / ..., or quick `Only Monitor N`)
    - Toggle **Click-Through** and **Always on Top**
@@ -128,7 +148,7 @@ target\release\HoloWhale.exe
 ### Command-Line Options
 ```text
 HoloWhale.exe [OPTIONS]
-  --character <whale|nautilus>  Select character (default: whale)
+  --character <whale|nautilus|amumu>  Select character (default: whale)
   --mode <a|b>                  Start in Mode A (2D side-view) or Mode B (3D swimming)
   --monitors <spec>       Monitor selection: all, 1, 2, 3, 1,2, 2,3, 1,3, 1,2,3, or device names
   --config <path>         Path to config.toml

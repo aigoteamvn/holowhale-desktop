@@ -34,6 +34,7 @@ pub enum TrayAction {
     TogglePause,
     SetCharacterWhale,
     SetCharacterNautilus,
+    SetCharacterAmumu,
     SetModeA,
     SetModeB,
     SelectAllMonitors,
@@ -55,6 +56,7 @@ const CMD_SETTINGS: u32 = 2007;
 const CMD_EXIT: u32 = 2008;
 const CMD_CHAR_WHALE: u32 = 2009;
 const CMD_CHAR_NAUTILUS: u32 = 2010;
+const CMD_CHAR_AMUMU: u32 = 2011;
 const CMD_MON_ALL: u32 = 2100;
 const CMD_MON_TOGGLE_BASE: u32 = 2101; // 2101..=2116
 const CMD_MON_SOLO_BASE: u32 = 2201;   // 2201..=2216
@@ -139,6 +141,12 @@ impl TrayIcon {
                 CMD_CHAR_NAUTILUS,
                 "Character: Nautilus (Titan of the Depths)",
                 check(settings.character == CharacterKind::Nautilus),
+            );
+            add_item(
+                menu,
+                CMD_CHAR_AMUMU,
+                "Character: Amumu (The Sad Mummy)",
+                check(settings.character == CharacterKind::Amumu),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(
@@ -227,6 +235,7 @@ impl TrayIcon {
                 CMD_TOGGLE_PAUSE => Some(TrayAction::TogglePause),
                 CMD_CHAR_WHALE => Some(TrayAction::SetCharacterWhale),
                 CMD_CHAR_NAUTILUS => Some(TrayAction::SetCharacterNautilus),
+                CMD_CHAR_AMUMU => Some(TrayAction::SetCharacterAmumu),
                 CMD_MODE_A => Some(TrayAction::SetModeA),
                 CMD_MODE_B => Some(TrayAction::SetModeB),
                 CMD_MON_ALL => Some(TrayAction::SelectAllMonitors),

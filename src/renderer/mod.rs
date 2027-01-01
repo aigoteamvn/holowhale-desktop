@@ -1,6 +1,7 @@
 //! GPU-accelerated `wgpu` DX12 renderer composited via Windows DirectComposition
 //! with true per-pixel premultiplied alpha transparency and HDR Gaussian bloom.
 
+pub mod amumu;
 pub mod camera;
 pub mod nautilus;
 pub mod particles;
@@ -26,6 +27,7 @@ use wgpu::{
     TextureViewDescriptor,
 };
 
+use crate::animation::amumu::AmumuPose;
 use crate::animation::nautilus::NautilusPose;
 use crate::animation::swimming::WhalePose;
 use crate::renderer::camera::build_camera;
@@ -525,6 +527,62 @@ impl Renderer {
         self.readback_texture_to_png(&out_tex, w, h, path, dark_backdrop)
     }
 
+    /// Render one live Amumu frame (digital holographic mummy + creeps + Passive/Q/W/E/R VFX)
+    /// reusing the shared holographic character GPU buffers and pipelines.
+    pub fn render_amumu_frame(
+        &mut self,
+        pose: &AmumuPose,
+        settings: &Settings,
+    ) -> Result<(), String> {
+        let Some(ref surface) = self.surface else {
+            return Ok(());
+        };
+        let frame = match surface.get_current_texture() {
+            Ok(f) => f,
+            Err(SurfaceError::Lost | SurfaceError::Outdated) => {
+                surface.configure(&self.device, &self.surface_config);
+                return Ok(());
+            }
+            Err(SurfaceError::Timeout) => return Ok(()),
+            Err(e) => return Err(format!("get_current_texture failed: {e}")),
+        };
+        let view = frame
+            .texture
+            .create_view(&TextureViewDescriptor::default());
+        self.encode_amumu_and_submit(pose, settings, &view);
+        frame.present();
+        Ok(())
+    }
+
+    /// Render a single Amumu frame to a PNG file (for visual verification & screenshots).
+    pub fn render_amumu_to_png(
+        &mut self,
+        pose: &AmumuPose,
+        settings: &Settings,
+        path: &Path,
+        dark_backdrop: bool,
+    ) -> Result<(), String> {
+        let w = self.surface_config.width;
+        let h = self.surface_config.height;
+        let out_tex = self.device.create_texture(&TextureDescriptor {
+            label: Some("Amumu Screenshot Output"),
+            size: Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: self.surface_config.format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let out_view = out_tex.create_view(&TextureViewDescriptor::default());
+        self.encode_amumu_and_submit(pose, settings, &out_view);
+        self.readback_texture_to_png(&out_tex, w, h, path, dark_backdrop)
+    }
+
     /// Render a single frame to an offscreen RGBA8 texture and save it as a
     /// premultiplied-alpha transparent PNG (for automated testing and screenshots).
     pub fn render_to_png(
@@ -556,6 +614,143 @@ impl Renderer {
 
         self.encode_and_submit(pose, settings, &out_view);
         self.readback_texture_to_png(&out_tex, w, h, path, dark_backdrop)
+    }
+
+    /// Render one Whale frame into a premultiplied RGBA8 byte buffer (`w * h * 4`)
+    /// for headless promo video compositing.
+    pub fn render_whale_premul_rgba(
+        &mut self,
+        pose: &WhalePose,
+        settings: &Settings,
+    ) -> Result<Vec<u8>, String> {
+        self.set_mode_and_density(settings.animation_mode, settings.particle_density);
+        let w = self.surface_config.width;
+        let h = self.surface_config.height;
+        let out_tex = self.make_copy_target(w, h);
+        let out_view = out_tex.create_view(&TextureViewDescriptor::default());
+        self.encode_and_submit(pose, settings, &out_view);
+        self.readback_premul_rgba(&out_tex, w, h)
+    }
+
+    /// Render one Nautilus frame into a premultiplied RGBA8 byte buffer (`w * h * 4`)
+    /// for headless promo video compositing.
+    pub fn render_nautilus_premul_rgba(
+        &mut self,
+        pose: &NautilusPose,
+        settings: &Settings,
+    ) -> Result<Vec<u8>, String> {
+        let w = self.surface_config.width;
+        let h = self.surface_config.height;
+        let out_tex = self.make_copy_target(w, h);
+        let out_view = out_tex.create_view(&TextureViewDescriptor::default());
+        self.encode_nautilus_and_submit(pose, settings, &out_view);
+        self.readback_premul_rgba(&out_tex, w, h)
+    }
+
+    /// Render one Amumu frame into a premultiplied RGBA8 byte buffer (`w * h * 4`)
+    /// for headless promo video compositing.
+    pub fn render_amumu_premul_rgba(
+        &mut self,
+        pose: &AmumuPose,
+        settings: &Settings,
+    ) -> Result<Vec<u8>, String> {
+        let w = self.surface_config.width;
+        let h = self.surface_config.height;
+        let out_tex = self.make_copy_target(w, h);
+        let out_view = out_tex.create_view(&TextureViewDescriptor::default());
+        self.encode_amumu_and_submit(pose, settings, &out_view);
+        self.readback_premul_rgba(&out_tex, w, h)
+    }
+
+    fn make_copy_target(&self, w: u32, h: u32) -> Texture {
+        self.device.create_texture(&TextureDescriptor {
+            label: Some("Offscreen Copy Output"),
+            size: Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: self.surface_config.format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    fn readback_premul_rgba(&self, out_tex: &Texture, w: u32, h: u32) -> Result<Vec<u8>, String> {
+        let bytes_per_pixel = 4u32;
+        let unpadded_row = w * bytes_per_pixel;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_row = ((unpadded_row + align - 1) / align) * align;
+
+        let readback = self.device.create_buffer(&BufferDescriptor {
+            label: Some("RGBA Readback"),
+            size: (padded_row * h) as u64,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("RGBA Copy"),
+            });
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: out_tex,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: Some(h),
+                },
+            },
+            Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = self.device.poll(PollType::Wait);
+        rx.recv()
+            .map_err(|e| format!("Readback recv failed: {e}"))?
+            .map_err(|e| format!("Readback map failed: {e}"))?;
+
+        let mapped = slice.get_mapped_range();
+        let is_bgra = self.surface_config.format == TextureFormat::Bgra8Unorm;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            let src_row = &mapped[y * padded_row as usize..y * padded_row as usize + unpadded_row as usize];
+            let dst_row = &mut rgba[y * unpadded_row as usize..(y + 1) * unpadded_row as usize];
+            if is_bgra {
+                for x in 0..w as usize {
+                    let i = x * 4;
+                    dst_row[i] = src_row[i + 2];
+                    dst_row[i + 1] = src_row[i + 1];
+                    dst_row[i + 2] = src_row[i];
+                    dst_row[i + 3] = src_row[i + 3];
+                }
+            } else {
+                dst_row.copy_from_slice(src_row);
+            }
+        }
+        drop(mapped);
+        readback.unmap();
+        Ok(rgba)
     }
 
     fn readback_texture_to_png(
@@ -685,7 +880,26 @@ impl Renderer {
         final_view: &TextureView,
     ) {
         self.naut_builder.build(pose);
+        self.encode_hologram_and_submit(pose.time, pose.tile_rect_norm, settings, final_view);
+    }
 
+    fn encode_amumu_and_submit(
+        &mut self,
+        pose: &AmumuPose,
+        settings: &Settings,
+        final_view: &TextureView,
+    ) {
+        self.naut_builder.build_amumu(pose);
+        self.encode_hologram_and_submit(pose.time, pose.tile_rect_norm, settings, final_view);
+    }
+
+    fn encode_hologram_and_submit(
+        &mut self,
+        time: f32,
+        tile_rect_norm: [f32; 4],
+        settings: &Settings,
+        final_view: &TextureView,
+    ) {
         let aspect = self.surface_config.width.max(1) as f32
             / self.surface_config.height.max(1) as f32;
         let proj = glam::Mat4::orthographic_rh(-aspect, aspect, -1.0, 1.0, -4.0, 4.0);
@@ -694,7 +908,7 @@ impl Renderer {
 
         let uniforms = NautilusUniforms {
             view_proj: (proj * view).to_cols_array_2d(),
-            params: [pose.time, glow_norm, 0.0, 0.0],
+            params: [time, glow_norm, 0.0, 0.0],
         };
         self.queue
             .write_buffer(&self.naut_ubuf, 0, bytemuck::bytes_of(&uniforms));
@@ -740,7 +954,7 @@ impl Renderer {
 
         let comp_params = BloomParams {
             info: [0.0, 0.0, glow_norm, self.active_rect_count as f32],
-            tile_rect: pose.tile_rect_norm,
+            tile_rect: tile_rect_norm,
             rects: self.active_rects,
         };
         self.queue

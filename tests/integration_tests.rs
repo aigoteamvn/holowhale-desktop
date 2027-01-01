@@ -3,6 +3,7 @@
 //! settings persistence & clamping, swimming trajectories, and 2D/3D procedural
 //! whale geometry invariants.
 
+use holowhale::animation::amumu::{AmumuAction, AmumuController};
 use holowhale::animation::nautilus::{NautilusAction, NautilusController};
 use holowhale::animation::swimming::SwimmingController;
 use holowhale::display::{
@@ -395,5 +396,125 @@ fn nautilus_q_wall_hook_and_open_screen_w_e_r_creep_abilities() {
         builder.build(&pose);
         assert!(builder.solid_verts.len() > 500);
         assert!(builder.solid_indices.len() > 1500);
+    }
+}
+
+#[test]
+fn amumu_all_in_combo_passive_q_w_e_r_and_zero_clipping() {
+    let layout = DisplayLayout::from_monitors(
+        vec![
+            mock_monitor("\\\\.\\DISPLAY1", 0, 0, 2560, 1440, 96, true),
+            mock_monitor("\\\\.\\DISPLAY2", 2560, 0, 2560, 1440, 96, false),
+        ],
+        "All",
+    );
+    let mut settings = Settings::default();
+    settings.character = CharacterKind::Amumu;
+    settings.animation_speed = 7;
+
+    let mut ctrl = AmumuController::new();
+    let mut saw_sit_sad = false;
+    let mut saw_walk_steps = false;
+    let mut saw_excited_hop = false;
+    let mut saw_w_despair = false;
+    let mut saw_q1_charge1 = false;
+    let mut saw_q2_charge0 = false;
+    let mut saw_passive_curse = false;
+    let mut saw_e_tantrum = false;
+    let mut saw_r_curse_entangle = false;
+    let mut builder = NautilusMeshBuilder::new();
+
+    for _ in 0..2400 {
+        let pose = ctrl.update(1.0 / 30.0, &settings, &layout);
+
+        // Zero tile clipping invariant: Amumu, every active creep, and active Q bandage
+        // tip must stay strictly inside the 1408x960 tile with safe margins!
+        let tx0 = pose.tile_offset.0;
+        let ty0 = pose.tile_offset.1;
+        let tx1 = tx0 + pose.tile_size.0 as f32;
+        let ty1 = ty0 + pose.tile_size.1 as f32;
+        assert!(
+            pose.pos_px.x >= tx0 + 120.0 && pose.pos_px.x <= tx1 - 120.0
+                && pose.pos_px.y >= ty0 + 100.0 && pose.pos_px.y <= ty1 - 100.0,
+            "Amumu clipped tile bounds during {:?}: pos={:?}, tile=({tx0},{ty0})..({tx1},{ty1})",
+            pose.action,
+            pose.pos_px
+        );
+        for c in &pose.creeps {
+            if c.active && c.opacity > 0.1 {
+                assert!(
+                    c.pos_px.x >= tx0 + 90.0 && c.pos_px.x <= tx1 - 90.0
+                        && c.pos_px.y >= ty0 + 80.0 && c.pos_px.y <= ty1 - 80.0,
+                    "Amumu creep clipped tile bounds during {:?}: creep={:?}, tile=({tx0},{ty0})..({tx1},{ty1})",
+                    pose.action,
+                    c.pos_px
+                );
+                if c.curse_timer > 0.5 {
+                    saw_passive_curse = true;
+                }
+            }
+        }
+        if let Some(tip) = pose.q_bandage_tip_px {
+            assert!(
+                tip.x >= tx0 + 90.0 && tip.x <= tx1 - 90.0
+                    && tip.y >= ty0 + 80.0 && tip.y <= ty1 - 80.0,
+                "Amumu Q bandage tip clipped tile bounds: tip={:?}, tile=({tx0},{ty0})..({tx1},{ty1})",
+                tip
+            );
+        }
+
+        if pose.action == AmumuAction::SitSad && pose.sit_blend > 0.5 {
+            saw_sit_sad = true;
+        }
+        if pose.action == AmumuAction::Walk && pose.footstep_count > 0 {
+            saw_walk_steps = true;
+        }
+        if pose.action == AmumuAction::ExcitedHop && pose.hop_offset > 0.05 {
+            saw_excited_hop = true;
+        }
+        if pose.w_despair_alpha > 0.4 {
+            saw_w_despair = true;
+        }
+        if pose.action == AmumuAction::ComboQ1 && pose.q_charges == 1 && pose.q_latched {
+            saw_q1_charge1 = true;
+        }
+        if pose.action == AmumuAction::ComboQ2 && pose.q_charges == 0 && pose.q_latched {
+            saw_q2_charge0 = true;
+        }
+        if pose.action == AmumuAction::ComboE && pose.e_tantrum_progress.is_some() {
+            saw_e_tantrum = true;
+        }
+        if pose.action == AmumuAction::ComboR
+            && pose.r_curse_progress.is_some()
+            && pose.creeps.iter().filter(|c| c.active && c.stun_timer > 0.5 && c.entangled_timer > 0.5).count() >= 2
+        {
+            saw_r_curse_entangle = true;
+        }
+    }
+
+    assert!(saw_sit_sad, "Amumu should perform cute SitSad splash-art idle");
+    assert!(saw_walk_steps, "Amumu should leave starlight footsteps while walking");
+    assert!(saw_excited_hop, "Amumu should perform ExcitedHop when creeps spawn");
+    assert!(saw_w_despair, "Amumu should toggle W Despair tear pool");
+    assert!(saw_q1_charge1, "Amumu should land Q1 Bandage Toss (consuming charge 1/2)");
+    assert!(saw_q2_charge0, "Amumu should land Q2 Bandage Toss (consuming charge 2/2)");
+    assert!(saw_passive_curse, "Amumu should apply Passive Cursed Touch to creeps");
+    assert!(saw_e_tantrum, "Amumu should cast E Tantrum shockwave");
+    assert!(saw_r_curse_entangle, "Amumu should entangle & stun multiple creeps with R Curse of the Sad Mummy");
+
+    // Verify digital holographic Amumu mesh & VFX build cleanly for every showcase action
+    for act in [
+        AmumuAction::SitSad,
+        AmumuAction::Walk,
+        AmumuAction::ComboQ1,
+        AmumuAction::ComboE,
+        AmumuAction::ComboR,
+    ] {
+        ctrl.set_snapshot_action(act, 0.52, &layout);
+        let pose = ctrl.update(0.016, &settings, &layout);
+        builder.build_amumu(&pose);
+        assert!(builder.solid_verts.len() > 300);
+        assert!(builder.line_verts.len() > 500);
+        assert!(builder.vfx_indices.len() > 300);
     }
 }

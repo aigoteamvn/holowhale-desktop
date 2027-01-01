@@ -38,6 +38,7 @@ const SETTINGS_CLASS_NAME: &str = "HoloWhaleSettingsWindow";
 pub enum CharacterKind {
     Whale,
     Nautilus,
+    Amumu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,10 +467,12 @@ unsafe fn populate_controls(
         &[
             "Holographic Whale (Default)".to_string(),
             "Nautilus (Titan of the Depths)".to_string(),
+            "Amumu (The Sad Mummy)".to_string(),
         ],
         match settings.character {
             CharacterKind::Whale => 0,
             CharacterKind::Nautilus => 1,
+            CharacterKind::Amumu => 2,
         },
     );
     y += row;
@@ -627,10 +630,10 @@ unsafe fn read_controls_into_settings(hwnd: HWND, monitors: &[MonitorInfo]) -> S
     };
 
     let mut s = Settings {
-        character: if combo_idx(ID_CHAR_COMBO) == 1 {
-            CharacterKind::Nautilus
-        } else {
-            CharacterKind::Whale
+        character: match combo_idx(ID_CHAR_COMBO) {
+            1 => CharacterKind::Nautilus,
+            2 => CharacterKind::Amumu,
+            _ => CharacterKind::Whale,
         },
         animation_mode: if combo_idx(ID_MODE_COMBO) == 1 {
             AnimationMode::ModeB
@@ -699,6 +702,7 @@ unsafe fn apply_settings_to_controls(hwnd: HWND, s: &Settings, monitor_count: us
         match s.character {
             CharacterKind::Whale => 0,
             CharacterKind::Nautilus => 1,
+            CharacterKind::Amumu => 2,
         },
     );
     set_combo(
