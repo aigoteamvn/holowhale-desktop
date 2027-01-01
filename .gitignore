@@ -1,0 +1,9 @@
+/target/
+/dist/
+*.pdb
+*.tmp
+*.bench.toml
+*.single.toml
+
+# Exclude local live desktop captures containing personal screen content
+screenshots/live_desktop_*.png

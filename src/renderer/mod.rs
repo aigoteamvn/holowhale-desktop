@@ -1,0 +1,822 @@
+//! GPU-accelerated `wgpu` DX12 renderer composited via Windows DirectComposition
+//! with true per-pixel premultiplied alpha transparency and HDR Gaussian bloom.
+
+pub mod camera;
+pub mod particles;
+pub mod shaders;
+pub mod whale_2d;
+pub mod whale_3d;
+
+use std::ffi::c_void;
+use std::path::Path;
+
+use bytemuck::{Pod, Zeroable};
+use tracing::{info, warn};
+use wgpu::util::{BufferInitDescriptor, DeviceExt};
+use wgpu::{
+    AddressMode, Backends, BindGroup, BindGroupDescriptor, BindGroupEntry, BindingResource,
+    Buffer, BufferDescriptor, BufferUsages, Color, CommandEncoderDescriptor, CompositeAlphaMode,
+    Device, DeviceDescriptor, Extent3d, Features, FilterMode, IndexFormat, Instance, Limits,
+    LoadOp, MapMode, Operations, Origin3d, PollType, PowerPreference, PresentMode, Queue,
+    RenderPassColorAttachment, RenderPassDescriptor, RequestAdapterOptions, Sampler,
+    SamplerDescriptor, StoreOp, Surface, SurfaceConfiguration, SurfaceError, SurfaceTargetUnsafe,
+    TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
+    TextureViewDescriptor,
+};
+
+use crate::animation::swimming::WhalePose;
+use crate::renderer::camera::build_camera;
+use crate::renderer::particles::{
+    build_particles_2d, build_particles_3d, PARTICLE_QUAD_INDICES, PARTICLE_QUAD_VERTICES,
+};
+use crate::renderer::shaders::{Pipelines, HDR_FORMAT};
+use crate::renderer::whale_2d::build_whale_2d;
+use crate::renderer::whale_3d::{build_whale_3d, WhaleGeometry};
+use crate::settings::{AnimationMode, ParticleDensity, Settings};
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct FrameUniforms {
+    view_proj: [[f32; 4]; 4],
+    model: [[f32; 4]; 4],
+    camera_pos: [f32; 4],
+    forward_dir: [f32; 4],
+    anim: [f32; 4],
+    params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct BloomParams {
+    info: [f32; 4],
+}
+
+struct GpuWhaleBuffers {
+    mesh_vb: Buffer,
+    mesh_ib: Buffer,
+    mesh_index_count: u32,
+    skel_vb: Buffer,
+    skel_vertex_count: u32,
+}
+
+impl GpuWhaleBuffers {
+    fn upload(device: &Device, label: &str, geom: &WhaleGeometry) -> Self {
+        let mesh_vb = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some(&format!("{label} Mesh VB")),
+            contents: bytemuck::cast_slice(&geom.mesh_vertices),
+            usage: BufferUsages::VERTEX,
+        });
+        let mesh_ib = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some(&format!("{label} Mesh IB")),
+            contents: bytemuck::cast_slice(&geom.mesh_indices),
+            usage: BufferUsages::INDEX,
+        });
+        let skel_vb = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some(&format!("{label} Skeleton VB")),
+            contents: bytemuck::cast_slice(&geom.skeleton_vertices),
+            usage: BufferUsages::VERTEX,
+        });
+        Self {
+            mesh_vb,
+            mesh_ib,
+            mesh_index_count: geom.mesh_indices.len() as u32,
+            skel_vb,
+            skel_vertex_count: geom.skeleton_vertices.len() as u32,
+        }
+    }
+}
+
+struct OffscreenTargets {
+    _hdr_tex: Texture,
+    hdr_view: TextureView,
+    _bloom_a_tex: Texture,
+    bloom_a_view: TextureView,
+    _bloom_b_tex: Texture,
+    bloom_b_view: TextureView,
+    downsample_bg: BindGroup,
+    blur_h_bg: BindGroup,
+    blur_v_bg: BindGroup,
+    composite_scene_bg: BindGroup,
+    composite_bloom_bg: BindGroup,
+    _downsample_ubuf: Buffer,
+    _blur_h_ubuf: Buffer,
+    _blur_v_ubuf: Buffer,
+    composite_ubuf: Buffer,
+}
+
+/// Hardware-accelerated `wgpu` renderer with pre-allocated GPU buffers and
+/// zero per-frame heap allocations.
+pub struct Renderer {
+    device: Device,
+    queue: Queue,
+    surface: Option<Surface<'static>>,
+    surface_config: SurfaceConfiguration,
+    pipelines: Pipelines,
+    sampler: Sampler,
+    frame_ubuf: Buffer,
+    frame_bg: BindGroup,
+    whale_2d_bufs: GpuWhaleBuffers,
+    whale_3d_bufs: GpuWhaleBuffers,
+    quad_vb: Buffer,
+    quad_ib: Buffer,
+    particles_2d_buf: Buffer,
+    particles_2d_count: u32,
+    particles_3d_buf: Buffer,
+    particles_3d_count: u32,
+    current_density: ParticleDensity,
+    targets: OffscreenTargets,
+}
+
+impl Renderer {
+    /// Initialize `wgpu` DX12 renderer bound to a DirectComposition visual.
+    ///
+    /// # Safety
+    /// `dcomp_visual_ptr` must be a valid `IDCompositionVisual*` whose owning
+    /// `OverlayWindow` outlives this `Renderer`.
+    pub unsafe fn new_for_visual(
+        dcomp_visual_ptr: *mut c_void,
+        width: u32,
+        height: u32,
+        density: ParticleDensity,
+    ) -> Result<Self, String> {
+        let instance = Instance::new(&wgpu::InstanceDescriptor {
+            backends: Backends::DX12,
+            ..Default::default()
+        });
+
+        let surface = instance
+            .create_surface_unsafe(SurfaceTargetUnsafe::CompositionVisual(dcomp_visual_ptr))
+            .map_err(|e| format!("create_surface_unsafe(CompositionVisual) failed: {e}"))?;
+
+        Self::init_internal(instance, Some(surface), width, height, density)
+    }
+
+    /// Initialize an offscreen-only `wgpu` DX12 renderer (used for headless
+    /// automated verification and deterministic screenshot capture).
+    pub fn new_headless(width: u32, height: u32, density: ParticleDensity) -> Result<Self, String> {
+        let instance = Instance::new(&wgpu::InstanceDescriptor {
+            backends: Backends::DX12,
+            ..Default::default()
+        });
+        Self::init_internal(instance, None, width, height, density)
+    }
+
+    fn init_internal(
+        instance: Instance,
+        surface: Option<Surface<'static>>,
+        width: u32,
+        height: u32,
+        density: ParticleDensity,
+    ) -> Result<Self, String> {
+        let width = width.max(1);
+        let height = height.max(1);
+
+        let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+            power_preference: PowerPreference::LowPower,
+            compatible_surface: surface.as_ref(),
+            force_fallback_adapter: false,
+        }))
+        .map_err(|e| format!("No DX12-capable GPU adapter found: {e}"))?;
+
+        let adapter_info = adapter.get_info();
+        info!(
+            "Using GPU adapter: {} ({:?}, {:?})",
+            adapter_info.name, adapter_info.device_type, adapter_info.backend
+        );
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+            label: Some("HoloWhale DX12 Device"),
+            required_features: Features::empty(),
+            required_limits: Limits::default(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|e| format!("request_device failed: {e}"))?;
+
+        let (format, alpha_mode) = if let Some(ref surf) = surface {
+            let caps = surf.get_capabilities(&adapter);
+            let fmt = if caps.formats.contains(&TextureFormat::Bgra8Unorm) {
+                TextureFormat::Bgra8Unorm
+            } else {
+                caps.formats[0]
+            };
+            let alpha = if caps.alpha_modes.contains(&CompositeAlphaMode::PreMultiplied) {
+                CompositeAlphaMode::PreMultiplied
+            } else {
+                warn!(
+                    "Surface did not report PreMultiplied alpha (modes: {:?}); falling back",
+                    caps.alpha_modes
+                );
+                caps.alpha_modes[0]
+            };
+            (fmt, alpha)
+        } else {
+            (TextureFormat::Rgba8Unorm, CompositeAlphaMode::PreMultiplied)
+        };
+
+        let surface_config = SurfaceConfiguration {
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width,
+            height,
+            present_mode: PresentMode::Fifo,
+            desired_maximum_frame_latency: 1,
+            alpha_mode,
+            view_formats: vec![],
+        };
+
+        if let Some(ref surf) = surface {
+            surf.configure(&device, &surface_config);
+        }
+
+        let pipelines = Pipelines::create(&device, format);
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("Linear Clamp Sampler"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let frame_ubuf = device.create_buffer(&BufferDescriptor {
+            label: Some("FrameUniforms"),
+            size: std::mem::size_of::<FrameUniforms>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bg = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("FrameUniforms BG"),
+            layout: &pipelines.frame_bgl,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: frame_ubuf.as_entire_binding(),
+            }],
+        });
+
+        let geom_2d = build_whale_2d();
+        let geom_3d = build_whale_3d();
+        let whale_2d_bufs = GpuWhaleBuffers::upload(&device, "Whale2D", &geom_2d);
+        let whale_3d_bufs = GpuWhaleBuffers::upload(&device, "Whale3D", &geom_3d);
+
+        let quad_vb = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("Particle Quad VB"),
+            contents: bytemuck::cast_slice(&PARTICLE_QUAD_VERTICES),
+            usage: BufferUsages::VERTEX,
+        });
+        let quad_ib = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("Particle Quad IB"),
+            contents: bytemuck::cast_slice(&PARTICLE_QUAD_INDICES),
+            usage: BufferUsages::INDEX,
+        });
+
+        let (particles_2d_buf, particles_2d_count, particles_3d_buf, particles_3d_count) =
+            upload_particle_buffers(&device, density);
+
+        let targets = create_offscreen_targets(&device, &pipelines, &sampler, width, height);
+
+        info!(
+            "Renderer ready: {}x{} format={:?} alpha={:?} particles={}",
+            width,
+            height,
+            format,
+            alpha_mode,
+            density.particle_count()
+        );
+
+        Ok(Self {
+            device,
+            queue,
+            surface,
+            surface_config,
+            pipelines,
+            sampler,
+            frame_ubuf,
+            frame_bg,
+            whale_2d_bufs,
+            whale_3d_bufs,
+            quad_vb,
+            quad_ib,
+            particles_2d_buf,
+            particles_2d_count,
+            particles_3d_buf,
+            particles_3d_count,
+            current_density: density,
+            targets,
+        })
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.surface_config.width, self.surface_config.height)
+    }
+
+    /// Resize swapchain and offscreen HDR/bloom targets on monitor hot-plug or
+    /// selection change.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let width = width.max(1);
+        let height = height.max(1);
+        if self.surface_config.width == width && self.surface_config.height == height {
+            return;
+        }
+        self.surface_config.width = width;
+        self.surface_config.height = height;
+        if let Some(ref surf) = self.surface {
+            surf.configure(&self.device, &self.surface_config);
+        }
+        self.targets = create_offscreen_targets(
+            &self.device,
+            &self.pipelines,
+            &self.sampler,
+            width,
+            height,
+        );
+        info!("Renderer resized to {}x{}", width, height);
+    }
+
+    /// Update GPU particle buffers when the user switches Low / Medium / High preset.
+    pub fn set_particle_density(&mut self, density: ParticleDensity) {
+        if self.current_density == density {
+            return;
+        }
+        let (b2, c2, b3, c3) = upload_particle_buffers(&self.device, density);
+        self.particles_2d_buf = b2;
+        self.particles_2d_count = c2;
+        self.particles_3d_buf = b3;
+        self.particles_3d_count = c3;
+        self.current_density = density;
+        info!("Updated particle density to {:?} ({} particles)", density, density.particle_count());
+    }
+
+    /// Render one live frame to the DirectComposition swapchain.
+    pub fn render_frame(&mut self, pose: &WhalePose, settings: &Settings) -> Result<(), String> {
+        let Some(ref surface) = self.surface else {
+            return Ok(());
+        };
+
+        let frame = match surface.get_current_texture() {
+            Ok(f) => f,
+            Err(SurfaceError::Lost | SurfaceError::Outdated) => {
+                surface.configure(&self.device, &self.surface_config);
+                return Ok(());
+            }
+            Err(SurfaceError::Timeout) => return Ok(()),
+            Err(e) => return Err(format!("get_current_texture failed: {e}")),
+        };
+
+        let view = frame
+            .texture
+            .create_view(&TextureViewDescriptor::default());
+        self.encode_and_submit(pose, settings, &view);
+        frame.present();
+        Ok(())
+    }
+
+    /// Render a single frame to an offscreen RGBA8 texture and save it as a
+    /// premultiplied-alpha transparent PNG (for automated testing and screenshots).
+    pub fn render_to_png(
+        &self,
+        pose: &WhalePose,
+        settings: &Settings,
+        path: &Path,
+        dark_backdrop: bool,
+    ) -> Result<(), String> {
+        let w = self.surface_config.width;
+        let h = self.surface_config.height;
+
+        let out_tex = self.device.create_texture(&TextureDescriptor {
+            label: Some("Screenshot Output"),
+            size: Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: self.surface_config.format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let out_view = out_tex.create_view(&TextureViewDescriptor::default());
+
+        self.encode_and_submit(pose, settings, &out_view);
+
+        let bytes_per_pixel = 4u32;
+        let unpadded_row = w * bytes_per_pixel;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_row = ((unpadded_row + align - 1) / align) * align;
+
+        let readback = self.device.create_buffer(&BufferDescriptor {
+            label: Some("Screenshot Readback"),
+            size: (padded_row * h) as u64,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("Screenshot Copy"),
+            });
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: &out_tex,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: Some(h),
+                },
+            },
+            Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = self.device.poll(PollType::Wait);
+        rx.recv()
+            .map_err(|e| format!("Readback recv failed: {e}"))?
+            .map_err(|e| format!("Readback map failed: {e}"))?;
+
+        let mapped = slice.get_mapped_range();
+        let is_bgra = self.surface_config.format == TextureFormat::Bgra8Unorm;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+
+        for y in 0..h as usize {
+            let src_row = &mapped[y * padded_row as usize..y * padded_row as usize + unpadded_row as usize];
+            let dst_row = &mut rgba[y * unpadded_row as usize..(y + 1) * unpadded_row as usize];
+            for x in 0..w as usize {
+                let i = x * 4;
+                let (r, g, b, a) = if is_bgra {
+                    (src_row[i + 2], src_row[i + 1], src_row[i], src_row[i + 3])
+                } else {
+                    (src_row[i], src_row[i + 1], src_row[i + 2], src_row[i + 3])
+                };
+
+                if dark_backdrop {
+                    // Composite premultiplied pixel over a deep night-ocean backdrop for visual preview
+                    let inv_a = 1.0 - (a as f32 / 255.0);
+                    let bg_r = 4.0_f32;
+                    let bg_g = 11.0_f32;
+                    let bg_b = 24.0_f32;
+                    dst_row[i] = (r as f32 + bg_r * inv_a).min(255.0) as u8;
+                    dst_row[i + 1] = (g as f32 + bg_g * inv_a).min(255.0) as u8;
+                    dst_row[i + 2] = (b as f32 + bg_b * inv_a).min(255.0) as u8;
+                    dst_row[i + 3] = 255;
+                } else {
+                    // Un-premultiply for standard straight-alpha PNG output
+                    if a == 0 {
+                        dst_row[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+                    } else {
+                        let af = a as f32 / 255.0;
+                        dst_row[i] = ((r as f32 / af).min(255.0)) as u8;
+                        dst_row[i + 1] = ((g as f32 / af).min(255.0)) as u8;
+                        dst_row[i + 2] = ((b as f32 / af).min(255.0)) as u8;
+                        dst_row[i + 3] = a;
+                    }
+                }
+            }
+        }
+        drop(mapped);
+        readback.unmap();
+
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        let file = std::fs::File::create(path)
+            .map_err(|e| format!("Failed to create {}: {e}", path.display()))?;
+        let mut png_enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        png_enc.set_color(png::ColorType::Rgba);
+        png_enc.set_depth(png::BitDepth::Eight);
+        let mut writer = png_enc
+            .write_header()
+            .map_err(|e| format!("PNG write_header failed: {e}"))?;
+        writer
+            .write_image_data(&rgba)
+            .map_err(|e| format!("PNG write_image_data failed: {e}"))?;
+        Ok(())
+    }
+
+    fn encode_and_submit(&self, pose: &WhalePose, settings: &Settings, final_view: &TextureView) {
+        let aspect = self.surface_config.width.max(1) as f32
+            / self.surface_config.height.max(1) as f32;
+        let cam = build_camera(settings.animation_mode, aspect);
+        let glow_norm = settings.glow_intensity as f32 / 100.0;
+        let is_3d = matches!(settings.animation_mode, AnimationMode::ModeB);
+
+        let uniforms = FrameUniforms {
+            view_proj: cam.view_proj.to_cols_array_2d(),
+            model: pose.model_matrix.to_cols_array_2d(),
+            camera_pos: [cam.camera_pos.x, cam.camera_pos.y, cam.camera_pos.z, 1.0],
+            forward_dir: [pose.forward_dir.x, pose.forward_dir.y, pose.forward_dir.z, 0.0],
+            anim: [pose.time, pose.swim_phase, pose.fin_phase, glow_norm],
+            params: [if is_3d { 1.0 } else { 0.0 }, pose.scale, aspect, pose.speed_world],
+        };
+        self.queue
+            .write_buffer(&self.frame_ubuf, 0, bytemuck::bytes_of(&uniforms));
+
+        // Update composite glow intensity uniform
+        let comp_params = BloomParams {
+            info: [0.0, 0.0, glow_norm, 1.0],
+        };
+        self.queue
+            .write_buffer(&self.targets.composite_ubuf, 0, bytemuck::bytes_of(&comp_params));
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("HoloWhale Frame Encoder"),
+            });
+
+        // Pass 1: Render holographic whale mesh + skeleton + GPU particles into HDR buffer
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("HDR Hologram Pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &self.targets.hdr_view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            let whale = if is_3d {
+                &self.whale_3d_bufs
+            } else {
+                &self.whale_2d_bufs
+            };
+            let (part_buf, part_count) = if is_3d {
+                (&self.particles_3d_buf, self.particles_3d_count)
+            } else {
+                (&self.particles_2d_buf, self.particles_2d_count)
+            };
+
+            // 1a. Translucent volumetric body shell
+            pass.set_pipeline(&self.pipelines.whale_mesh);
+            pass.set_bind_group(0, &self.frame_bg, &[]);
+            pass.set_vertex_buffer(0, whale.mesh_vb.slice(..));
+            pass.set_index_buffer(whale.mesh_ib.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(0..whale.mesh_index_count, 0, 0..1);
+
+            // 1b. Glowing neon skeleton, ribs & wireframe
+            pass.set_pipeline(&self.pipelines.skeleton);
+            pass.set_bind_group(0, &self.frame_bg, &[]);
+            pass.set_vertex_buffer(0, whale.skel_vb.slice(..));
+            pass.draw(0..whale.skel_vertex_count, 0..1);
+
+            // 1c. Thousands of GPU-instanced luminous particles & trails
+            pass.set_pipeline(&self.pipelines.particles);
+            pass.set_bind_group(0, &self.frame_bg, &[]);
+            pass.set_vertex_buffer(0, self.quad_vb.slice(..));
+            pass.set_vertex_buffer(1, part_buf.slice(..));
+            pass.set_index_buffer(self.quad_ib.slice(..), IndexFormat::Uint16);
+            pass.draw_indexed(0..6, 0, 0..part_count);
+        }
+
+        // Pass 2: Downsample bright glow -> bloom_a (quarter resolution)
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Bloom Downsample Pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &self.targets.bloom_a_view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.pipelines.bloom_downsample);
+            pass.set_bind_group(0, &self.targets.downsample_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // Pass 3: Horizontal Gaussian blur (bloom_a -> bloom_b)
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Bloom Blur H"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &self.targets.bloom_b_view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.pipelines.bloom_blur);
+            pass.set_bind_group(0, &self.targets.blur_h_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // Pass 4: Vertical Gaussian blur (bloom_b -> bloom_a)
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Bloom Blur V"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &self.targets.bloom_a_view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.pipelines.bloom_blur);
+            pass.set_bind_group(0, &self.targets.blur_v_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // Pass 5: Composite HDR scene + soft bloom -> premultiplied alpha swapchain
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Premultiplied Composite Pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: final_view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.pipelines.bloom_composite);
+            pass.set_bind_group(0, &self.targets.composite_scene_bg, &[]);
+            pass.set_bind_group(1, &self.targets.composite_bloom_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+    }
+}
+
+fn upload_particle_buffers(
+    device: &Device,
+    density: ParticleDensity,
+) -> (Buffer, u32, Buffer, u32) {
+    let p2 = build_particles_2d(density);
+    let p3 = build_particles_3d(density);
+    let b2 = device.create_buffer_init(&BufferInitDescriptor {
+        label: Some("Particles 2D Instance Buffer"),
+        contents: bytemuck::cast_slice(&p2),
+        usage: BufferUsages::VERTEX,
+    });
+    let b3 = device.create_buffer_init(&BufferInitDescriptor {
+        label: Some("Particles 3D Instance Buffer"),
+        contents: bytemuck::cast_slice(&p3),
+        usage: BufferUsages::VERTEX,
+    });
+    (b2, p2.len() as u32, b3, p3.len() as u32)
+}
+
+fn create_offscreen_targets(
+    device: &Device,
+    pipelines: &Pipelines,
+    sampler: &Sampler,
+    width: u32,
+    height: u32,
+) -> OffscreenTargets {
+    let make_tex = |label: &str, w: u32, h: u32| {
+        let tex = device.create_texture(&TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: w.max(1),
+                height: h.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&TextureViewDescriptor::default());
+        (tex, view)
+    };
+
+    // Cap internal HDR offscreen render target width to 2560px (preserving exact aspect ratio).
+    // On single monitors (<=2560px) this renders 1:1 native; on ultra-wide 5K+ multi-monitor
+    // virtual desktops this cuts HDR texture memory by up to 75% and fill-rate by 4x with
+    // hardware bilinear compositing onto the full-resolution DirectComposition swapchain.
+    let (hdr_w, hdr_h) = if width > 2560 {
+        let scale = 2560.0 / width as f32;
+        (2560, ((height as f32 * scale).round() as u32).max(1))
+    } else {
+        (width.max(1), height.max(1))
+    };
+
+    let bw = (hdr_w / 4).max(1);
+    let bh = (hdr_h / 4).max(1);
+    let (hdr_tex, hdr_view) = make_tex("HDR Scene", hdr_w, hdr_h);
+    let (bloom_a_tex, bloom_a_view) = make_tex("Bloom A", bw, bh);
+    let (bloom_b_tex, bloom_b_view) = make_tex("Bloom B", bw, bh);
+
+    let make_ubuf = |label, info: [f32; 4]| {
+        device.create_buffer_init(&BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::bytes_of(&BloomParams { info }),
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        })
+    };
+
+    let downsample_ubuf = make_ubuf(
+        "Bloom Downsample Uniform",
+        [1.0 / hdr_w as f32, 1.0 / hdr_h as f32, 0.0, 0.0],
+    );
+    let blur_h_ubuf = make_ubuf("Bloom Blur H Uniform", [1.0 / bw as f32, 0.0, 0.0, 0.0]);
+    let blur_v_ubuf = make_ubuf("Bloom Blur V Uniform", [0.0, 1.0 / bh as f32, 0.0, 0.0]);
+    let composite_ubuf = make_ubuf("Bloom Composite Uniform", [0.0, 0.0, 0.75, 1.0]);
+
+    let make_src_bg = |label, view: &TextureView, ubuf: &Buffer| {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some(label),
+            layout: &pipelines.bloom_src_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(sampler),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: ubuf.as_entire_binding(),
+                },
+            ],
+        })
+    };
+
+    let downsample_bg = make_src_bg("Downsample BG", &hdr_view, &downsample_ubuf);
+    let blur_h_bg = make_src_bg("Blur H BG", &bloom_a_view, &blur_h_ubuf);
+    let blur_v_bg = make_src_bg("Blur V BG", &bloom_b_view, &blur_v_ubuf);
+    let composite_scene_bg = make_src_bg("Composite Scene BG", &hdr_view, &composite_ubuf);
+    let composite_bloom_bg = device.create_bind_group(&BindGroupDescriptor {
+        label: Some("Composite Bloom BG"),
+        layout: &pipelines.bloom_aux_bgl,
+        entries: &[BindGroupEntry {
+            binding: 0,
+            resource: BindingResource::TextureView(&bloom_a_view),
+        }],
+    });
+
+    OffscreenTargets {
+        _hdr_tex: hdr_tex,
+        hdr_view,
+        _bloom_a_tex: bloom_a_tex,
+        bloom_a_view,
+        _bloom_b_tex: bloom_b_tex,
+        bloom_b_view,
+        downsample_bg,
+        blur_h_bg,
+        blur_v_bg,
+        composite_scene_bg,
+        composite_bloom_bg,
+        _downsample_ubuf: downsample_ubuf,
+        _blur_h_ubuf: blur_h_ubuf,
+        _blur_v_ubuf: blur_v_ubuf,
+        composite_ubuf,
+    }
+}

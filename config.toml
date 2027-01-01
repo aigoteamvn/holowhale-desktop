@@ -1,0 +1,13 @@
+# HoloWhale Desktop Configuration
+
+animation_mode = "ModeB"
+animation_speed = 5
+whale_scale = 100
+particle_density = "Medium"
+glow_intensity = 75
+frame_rate = 30
+monitor_selection = "All"
+always_on_top = true
+click_through = true
+start_with_windows = false
+pause_on_fullscreen = true
