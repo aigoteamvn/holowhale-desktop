@@ -17,13 +17,16 @@ use crate::animation::nautilus::{NautilusController, NAUTILUS_TILE_H, NAUTILUS_T
 use crate::animation::swimming::{compute_tile_size, SwimmingController};
 use crate::display::{toggle_monitor_in_selection, DisplayLayout};
 use crate::platform::windows::{
-    is_fullscreen_app_active, process_cpu_time_secs, process_working_set_bytes,
-    set_start_with_windows, trim_working_set,
+    is_fullscreen_app_active, open_github_page, process_cpu_time_secs, process_working_set_bytes,
+    set_start_with_windows, show_help_about_dialog, trim_working_set,
 };
 use crate::renderer::Renderer;
 use crate::settings::{AnimationMode, CharacterKind, Settings, SettingsWindow};
 use crate::tray::{TrayAction, TrayIcon};
-use crate::window::OverlayWindow;
+use crate::window::{
+    OverlayWindow, HOTKEY_ID_CHAR_AMUMU, HOTKEY_ID_CHAR_NAUTILUS, HOTKEY_ID_CHAR_WHALE,
+    HOTKEY_ID_TOGGLE_HIDE,
+};
 
 /// Runtime options passed from CLI arguments.
 #[derive(Debug, Clone, Default)]
@@ -99,6 +102,7 @@ impl App {
             settings.always_on_top,
             settings.click_through,
         )?;
+        register_app_hotkeys(&window, &settings);
 
         let (tile_w, tile_h) = active_tile_size(&layout, &settings);
         let mut renderer = unsafe {
@@ -199,6 +203,25 @@ impl App {
             {
                 let updated = self.settings_window.latest_settings();
                 self.apply_settings(updated, true);
+            }
+            let hk_mask = self
+                .window
+                .signals()
+                .hotkey_mask
+                .swap(0, Ordering::AcqRel);
+            if hk_mask != 0 {
+                if hk_mask & (1u32 << HOTKEY_ID_TOGGLE_HIDE) != 0 {
+                    self.handle_tray_action(TrayAction::ToggleVisible);
+                }
+                if hk_mask & (1u32 << HOTKEY_ID_CHAR_WHALE) != 0 {
+                    self.handle_tray_action(TrayAction::SetCharacterWhale);
+                }
+                if hk_mask & (1u32 << HOTKEY_ID_CHAR_NAUTILUS) != 0 {
+                    self.handle_tray_action(TrayAction::SetCharacterNautilus);
+                }
+                if hk_mask & (1u32 << HOTKEY_ID_CHAR_AMUMU) != 0 {
+                    self.handle_tray_action(TrayAction::SetCharacterAmumu);
+                }
             }
             if self
                 .window
@@ -469,6 +492,17 @@ impl App {
                 self.settings_window
                     .open(self.window.hwnd(), &self.settings, &self.layout.monitors);
             }
+            TrayAction::OpenHelp => {
+                show_help_about_dialog(
+                    self.settings.hotkey_toggle_hide.clone(),
+                    self.settings.hotkey_char_whale.clone(),
+                    self.settings.hotkey_char_nautilus.clone(),
+                    self.settings.hotkey_char_amumu.clone(),
+                );
+            }
+            TrayAction::OpenGitHub => {
+                open_github_page();
+            }
             TrayAction::Exit => return true,
         }
         false
@@ -481,6 +515,10 @@ impl App {
         let startup_changed = updated.start_with_windows != self.settings.start_with_windows;
         let scale_changed = updated.whale_scale != self.settings.whale_scale;
         let char_changed = updated.character != self.settings.character;
+        let hotkeys_changed = updated.hotkey_toggle_hide != self.settings.hotkey_toggle_hide
+            || updated.hotkey_char_whale != self.settings.hotkey_char_whale
+            || updated.hotkey_char_nautilus != self.settings.hotkey_char_nautilus
+            || updated.hotkey_char_amumu != self.settings.hotkey_char_amumu;
 
         self.window.set_always_on_top(updated.always_on_top);
         self.window.set_click_through(updated.click_through);
@@ -495,6 +533,9 @@ impl App {
 
         self.settings = updated;
         self.settings_window.sync_external(&self.settings);
+        if hotkeys_changed {
+            register_app_hotkeys(&self.window, &self.settings);
+        }
 
         if monitor_changed {
             self.handle_display_change();
@@ -511,6 +552,15 @@ impl App {
             }
         }
     }
+}
+
+fn register_app_hotkeys(window: &OverlayWindow, settings: &Settings) {
+    window.register_hotkeys(&[
+        (HOTKEY_ID_TOGGLE_HIDE, settings.hotkey_toggle_hide.as_str()),
+        (HOTKEY_ID_CHAR_WHALE, settings.hotkey_char_whale.as_str()),
+        (HOTKEY_ID_CHAR_NAUTILUS, settings.hotkey_char_nautilus.as_str()),
+        (HOTKEY_ID_CHAR_AMUMU, settings.hotkey_char_amumu.as_str()),
+    ]);
 }
 
 fn active_tile_size(layout: &DisplayLayout, settings: &Settings) -> (u32, u32) {

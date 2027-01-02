@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::{debug, warn};
 use windows::core::{PCWSTR, PWSTR};
@@ -22,12 +23,19 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    SHQueryUserNotificationState, ShellExecuteW, QUNS_PRESENTATION_MODE,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, IsWindowVisible, GWL_STYLE,
-    WS_CAPTION, WS_MINIMIZE,
+    GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, IsWindowVisible,
+    MessageBoxW, GWL_STYLE, IDYES, MB_ICONINFORMATION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+    SW_SHOWNORMAL, WS_CAPTION, WS_MINIMIZE,
 };
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GITHUB_URL: &str = "https://github.com/aigoteamvn/holowhale-desktop";
+
+static HELP_DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE_NAME: &str = "HoloWhaleDesktop";
@@ -236,6 +244,78 @@ pub fn process_cpu_time_secs() -> f64 {
 pub fn utf16_slice_to_string(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
+}
+
+/// Open the HoloWhale Desktop GitHub repository (demos, README, releases) in the default browser.
+pub fn open_github_page() {
+    let verb = to_wide("open");
+    let url = to_wide(GITHUB_URL);
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(url.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// Show a non-blocking native Quick Guide & About dialog displaying the current version,
+/// active global hotkeys, usage tips, and a one-click option to open GitHub for demos & updates.
+pub fn show_help_about_dialog(
+    hk_hide: String,
+    hk_whale: String,
+    hk_naut: String,
+    hk_amumu: String,
+) {
+    if HELP_DIALOG_OPEN.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        fn fmt_hk(s: &str) -> &str {
+            if s.is_empty() { "Disabled" } else { s }
+        }
+        let title = to_wide(&format!("HoloWhale Desktop v{APP_VERSION} — Quick Guide & About"));
+        let body = to_wide(&format!(
+            "HoloWhale Desktop v{APP_VERSION}\n\
+             Native Rust + DirectX 12 Transparent Desktop Overlay\n\n\
+             CHARACTERS:\n\
+             • Holographic Whale (2D Side-View & 3D Swimming)\n\
+             • Nautilus (Q Wall-Hook + W/E Mid-Flight + R Creep Ult)\n\
+             • Amumu (Passive Curse + W/Q1/E/R/Q2 Combo + Cute Idles)\n\n\
+             ACTIVE GLOBAL HOTKEYS (change anytime in Settings):\n\
+             • Hide / Show Overlay:  {}\n\
+             • Switch to Whale:      {}\n\
+             • Switch to Nautilus:   {}\n\
+             • Switch to Amumu:      {}\n\n\
+             HOW TO USE:\n\
+             • Click the cyan whale icon in your Windows system tray (near the clock) \
+               to switch characters, modes, monitors (1, 2, 3, or All), or open Settings.\n\
+             • Click-Through lets you work normally behind the hologram.\n\
+             • Settings are saved automatically to config.toml next to HoloWhale.exe.\n\n\
+             GitHub (Demos, Full README & Updates):\n\
+             {GITHUB_URL}\n\n\
+             Open the GitHub page in your browser now?",
+            fmt_hk(&hk_hide),
+            fmt_hk(&hk_whale),
+            fmt_hk(&hk_naut),
+            fmt_hk(&hk_amumu),
+        ));
+        let res = unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(body.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_YESNO | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND,
+            )
+        };
+        HELP_DIALOG_OPEN.store(false, Ordering::Release);
+        if res == IDYES {
+            open_github_page();
+        }
+    });
 }
 
 /// Helper to create a `PWSTR` from a mutable UTF-16 slice.

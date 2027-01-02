@@ -17,19 +17,19 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgItem, GetWindowLongPtrW,
-    PostMessageW, RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON,
-    CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, CREATESTRUCTW,
-    GWLP_USERDATA, HMENU, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HSCROLL, WM_NCCREATE,
-    WM_SETFONT, WM_USER, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_OVERLAPPED, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE,
+    GetWindowTextLengthW, GetWindowTextW, PostMessageW, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST,
+    CREATESTRUCTW, ES_AUTOHSCROLL, GWLP_USERDATA, HMENU, SW_SHOW, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_HSCROLL, WM_NCCREATE, WM_SETFONT, WM_USER, WNDCLASSEXW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// Win32 trackbar `TBM_GETPOS` equals `WM_USER` (0x0400).
 const TBM_GETPOS: u32 = WM_USER;
 
 use crate::display::{format_monitor_selection, is_monitor_selected, MonitorInfo};
-use crate::platform::windows::to_wide;
+use crate::platform::windows::{show_help_about_dialog, to_wide, APP_VERSION};
 use crate::window::WM_APP_SETTINGS_CHANGED;
 
 const SETTINGS_CLASS_NAME: &str = "HoloWhaleSettingsWindow";
@@ -64,6 +64,167 @@ impl ParticleDensity {
     }
 }
 
+pub const DEFAULT_HOTKEY_TOGGLE_HIDE: &str = "Ctrl+Shift+E";
+pub const DEFAULT_HOTKEY_CHAR_WHALE: &str = "Ctrl+Shift+1";
+pub const DEFAULT_HOTKEY_CHAR_NAUTILUS: &str = "Ctrl+Shift+2";
+pub const DEFAULT_HOTKEY_CHAR_AMUMU: &str = "Ctrl+Shift+3";
+
+/// Parse a human-readable hotkey string (e.g. `"Ctrl+Shift+E"`, `"ctrl, shift, 1"`, `"Alt+F9"`)
+/// into Win32 `(modifiers_with_norepeat, vk_code)`. Returns `None` if blank, `"None"`, or invalid.
+pub fn parse_hotkey(spec: &str) -> Option<(u32, u32)> {
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_SHIFT: u32 = 0x0004;
+    const MOD_WIN: u32 = 0x0008;
+    const MOD_NOREPEAT: u32 = 0x4000;
+
+    let trimmed = spec.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("off")
+    {
+        return None;
+    }
+
+    let mut mods: u32 = 0;
+    let mut vk: Option<u32> = None;
+
+    for raw in trimmed.split(|c: char| c == '+' || c == ',' || c.is_whitespace()) {
+        let tok = raw.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let low = tok.to_ascii_lowercase();
+        match low.as_str() {
+            "ctrl" | "control" => mods |= MOD_CONTROL,
+            "shift" => mods |= MOD_SHIFT,
+            "alt" => mods |= MOD_ALT,
+            "win" | "super" | "meta" => mods |= MOD_WIN,
+            _ => {
+                if vk.is_some() {
+                    return None; // Only one primary key allowed per combo
+                }
+                vk = parse_vk(&low);
+                vk?;
+            }
+        }
+    }
+
+    let key = vk?;
+    Some((mods | MOD_NOREPEAT, key))
+}
+
+fn parse_vk(low: &str) -> Option<u32> {
+    if low.len() == 1 {
+        let b = low.as_bytes()[0];
+        return match b {
+            b'a'..=b'z' => Some((b - b'a' + 0x41) as u32),
+            b'0'..=b'9' => Some(b as u32),
+            b'-' => Some(0xBD),
+            b'=' => Some(0xBB),
+            b'[' => Some(0xDB),
+            b']' => Some(0xDD),
+            b';' => Some(0xBA),
+            b'\'' => Some(0xDE),
+            b',' => Some(0xBC),
+            b'.' => Some(0xBE),
+            b'/' => Some(0xBF),
+            b'`' => Some(0xC0),
+            _ => None,
+        };
+    }
+    if let Some(rest) = low.strip_prefix('f') {
+        if let Ok(n) = rest.parse::<u32>() {
+            if (1..=12).contains(&n) {
+                return Some(0x6F + n);
+            }
+        }
+    }
+    if let Some(rest) = low.strip_prefix("numpad") {
+        if let Ok(n) = rest.parse::<u32>() {
+            if n <= 9 {
+                return Some(0x60 + n);
+            }
+        }
+    }
+    match low {
+        "space" => Some(0x20),
+        "tab" => Some(0x09),
+        "esc" | "escape" => Some(0x1B),
+        "insert" | "ins" => Some(0x2D),
+        "delete" | "del" => Some(0x2E),
+        "home" => Some(0x24),
+        "end" => Some(0x23),
+        "pageup" | "pgup" => Some(0x21),
+        "pagedown" | "pgdn" => Some(0x22),
+        "left" => Some(0x25),
+        "up" => Some(0x26),
+        "right" => Some(0x27),
+        "down" => Some(0x28),
+        _ => None,
+    }
+}
+
+/// Canonicalize a valid hotkey string (e.g. `"ctrl, shift, e"` -> `"Ctrl+Shift+E"`).
+/// Blank / `"None"` becomes `""`. Invalid specs fall back to `fallback`.
+pub fn normalize_hotkey(spec: &str, fallback: &str) -> String {
+    let trimmed = spec.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("off")
+    {
+        return String::new();
+    }
+    let Some((mods, vk)) = parse_hotkey(trimmed) else {
+        return fallback.to_string();
+    };
+    let mut parts: Vec<String> = Vec::with_capacity(4);
+    if mods & 0x0002 != 0 {
+        parts.push("Ctrl".to_string());
+    }
+    if mods & 0x0004 != 0 {
+        parts.push("Shift".to_string());
+    }
+    if mods & 0x0001 != 0 {
+        parts.push("Alt".to_string());
+    }
+    if mods & 0x0008 != 0 {
+        parts.push("Win".to_string());
+    }
+    let key_name = match vk {
+        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        0x60..=0x69 => format!("Numpad{}", vk - 0x60),
+        0x20 => "Space".to_string(),
+        0x09 => "Tab".to_string(),
+        0x1B => "Esc".to_string(),
+        0x2D => "Insert".to_string(),
+        0x2E => "Delete".to_string(),
+        0x24 => "Home".to_string(),
+        0x23 => "End".to_string(),
+        0x21 => "PageUp".to_string(),
+        0x22 => "PageDown".to_string(),
+        0x25 => "Left".to_string(),
+        0x26 => "Up".to_string(),
+        0x27 => "Right".to_string(),
+        0x28 => "Down".to_string(),
+        0xBD => "-".to_string(),
+        0xBB => "=".to_string(),
+        0xDB => "[".to_string(),
+        0xDD => "]".to_string(),
+        0xBA => ";".to_string(),
+        0xDE => "'".to_string(),
+        0xBC => ",".to_string(),
+        0xBE => ".".to_string(),
+        0xBF => "/".to_string(),
+        0xC0 => "`".to_string(),
+        _ => return fallback.to_string(),
+    };
+    parts.push(key_name);
+    parts.join("+")
+}
+
 /// Complete persisted application configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -80,6 +241,10 @@ pub struct Settings {
     pub click_through: bool,
     pub start_with_windows: bool,
     pub pause_on_fullscreen: bool,
+    pub hotkey_toggle_hide: String,
+    pub hotkey_char_whale: String,
+    pub hotkey_char_nautilus: String,
+    pub hotkey_char_amumu: String,
 }
 
 impl Default for Settings {
@@ -97,13 +262,17 @@ impl Default for Settings {
             click_through: true,
             start_with_windows: false,
             pause_on_fullscreen: true,
+            hotkey_toggle_hide: DEFAULT_HOTKEY_TOGGLE_HIDE.to_string(),
+            hotkey_char_whale: DEFAULT_HOTKEY_CHAR_WHALE.to_string(),
+            hotkey_char_nautilus: DEFAULT_HOTKEY_CHAR_NAUTILUS.to_string(),
+            hotkey_char_amumu: DEFAULT_HOTKEY_CHAR_AMUMU.to_string(),
         }
     }
 }
 
 impl Settings {
     /// Enforce all documented setting bounds so hand-edited configs cannot
-    /// produce invalid speeds, scales, or frame rates.
+    /// produce invalid speeds, scales, frame rates, or hotkey strings.
     pub fn sanitize(&mut self) {
         self.animation_speed = self.animation_speed.clamp(1, 10);
         self.whale_scale = self.whale_scale.clamp(30, 150);
@@ -112,6 +281,14 @@ impl Settings {
         if self.monitor_selection.trim().is_empty() {
             self.monitor_selection = "All".to_string();
         }
+        self.hotkey_toggle_hide =
+            normalize_hotkey(&self.hotkey_toggle_hide, DEFAULT_HOTKEY_TOGGLE_HIDE);
+        self.hotkey_char_whale =
+            normalize_hotkey(&self.hotkey_char_whale, DEFAULT_HOTKEY_CHAR_WHALE);
+        self.hotkey_char_nautilus =
+            normalize_hotkey(&self.hotkey_char_nautilus, DEFAULT_HOTKEY_CHAR_NAUTILUS);
+        self.hotkey_char_amumu =
+            normalize_hotkey(&self.hotkey_char_amumu, DEFAULT_HOTKEY_CHAR_AMUMU);
     }
 
     pub fn load(path: &Path) -> Self {
@@ -194,6 +371,11 @@ const ID_FULLSCREEN_CHECK: i32 = 114;
 const ID_BTN_APPLY: i32 = 115;
 const ID_BTN_RESET: i32 = 116;
 const ID_BTN_CLOSE: i32 = 117;
+const ID_BTN_HELP: i32 = 122;
+const ID_HK_HIDE_EDIT: i32 = 118;
+const ID_HK_WHALE_EDIT: i32 = 119;
+const ID_HK_NAUT_EDIT: i32 = 120;
+const ID_HK_AMUMU_EDIT: i32 = 121;
 const ID_MON_CHECK_BASE: i32 = 130; // 130..135 for up to 6 connected monitors
 const MAX_UI_MONITORS: usize = 6;
 
@@ -279,16 +461,16 @@ impl SettingsWindow {
             });
             let state_ptr = Box::into_raw(state) as *const c_void;
 
-            let title = to_wide("HoloWhale Desktop - Settings");
+            let title = to_wide(&format!("HoloWhale Desktop v{APP_VERSION} - Settings"));
             match CreateWindowExW(
                 Default::default(),
                 PCWSTR(class_name.as_ptr()),
                 PCWSTR(title.as_ptr()),
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
                 160,
-                80,
+                40,
                 470,
-                546 + extra_mon_h,
+                636 + extra_mon_h,
                 None,
                 None,
                 hinstance,
@@ -454,6 +636,32 @@ unsafe fn populate_controls(
         h
     };
 
+    let make_edit = |x: i32, y: i32, w: i32, text: &str, id: i32| -> HWND {
+        let cls = to_wide("EDIT");
+        let txt = to_wide(text);
+        let h = CreateWindowExW(
+            Default::default(),
+            PCWSTR(cls.as_ptr()),
+            PCWSTR(txt.as_ptr()),
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_BORDER
+                | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            x,
+            y,
+            w,
+            22,
+            parent,
+            HMENU(id as isize as *mut c_void),
+            hinst,
+            None,
+        )
+        .unwrap_or_default();
+        set_font(h);
+        h
+    };
+
     let mut y = 16;
     let row = 36;
 
@@ -587,12 +795,27 @@ unsafe fn populate_controls(
         ID_FULLSCREEN_CHECK,
         settings.pause_on_fullscreen,
     );
-    y += 40;
+    y += 30;
+
+    // 12. Global Hotkeys (2x2 compact grid: e.g. Ctrl+Shift+E, Alt+H, or blank to disable)
+    make_label(18, y, 420, "Global Hotkeys (e.g. Ctrl+Shift+E, Alt+1, or blank to disable):", 0);
+    y += 22;
+    make_label(18, y, 92, "Hide / Show:", 0);
+    make_edit(110, y, 108, &settings.hotkey_toggle_hide, ID_HK_HIDE_EDIT);
+    make_label(232, y, 86, "Whale (1):", 0);
+    make_edit(318, y, 108, &settings.hotkey_char_whale, ID_HK_WHALE_EDIT);
+    y += 28;
+    make_label(18, y, 92, "Nautilus (2):", 0);
+    make_edit(110, y, 108, &settings.hotkey_char_nautilus, ID_HK_NAUT_EDIT);
+    make_label(232, y, 86, "Amumu (3):", 0);
+    make_edit(318, y, 108, &settings.hotkey_char_amumu, ID_HK_AMUMU_EDIT);
+    y += 36;
 
     // Action buttons
-    make_button(18, y, 120, "Reset Defaults", ID_BTN_RESET);
-    make_button(210, y, 100, "Apply && Save", ID_BTN_APPLY);
-    make_button(320, y, 100, "Close", ID_BTN_CLOSE);
+    make_button(18, y, 96, "Reset", ID_BTN_RESET);
+    make_button(122, y, 108, "Help / GitHub", ID_BTN_HELP);
+    make_button(238, y, 102, "Apply && Save", ID_BTN_APPLY);
+    make_button(348, y, 80, "Close", ID_BTN_CLOSE);
 }
 
 unsafe fn read_controls_into_settings(hwnd: HWND, monitors: &[MonitorInfo]) -> Settings {
@@ -618,6 +841,17 @@ unsafe fn read_controls_into_settings(hwnd: HWND, monitors: &[MonitorInfo]) -> S
         } else {
             false
         }
+    };
+    let edit_val = |id: i32| -> String {
+        if let Ok(h) = GetDlgItem(hwnd, id) {
+            let len = GetWindowTextLengthW(h);
+            if len > 0 {
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let copied = GetWindowTextW(h, &mut buf) as usize;
+                return String::from_utf16_lossy(&buf[..copied]);
+            }
+        }
+        String::new()
     };
 
     let monitor_selection = if check_val(ID_MON_ALL_CHECK) || monitors.is_empty() {
@@ -654,8 +888,23 @@ unsafe fn read_controls_into_settings(hwnd: HWND, monitors: &[MonitorInfo]) -> S
         click_through: check_val(ID_CLICK_CHECK),
         start_with_windows: check_val(ID_STARTUP_CHECK),
         pause_on_fullscreen: check_val(ID_FULLSCREEN_CHECK),
+        hotkey_toggle_hide: edit_val(ID_HK_HIDE_EDIT),
+        hotkey_char_whale: edit_val(ID_HK_WHALE_EDIT),
+        hotkey_char_nautilus: edit_val(ID_HK_NAUT_EDIT),
+        hotkey_char_amumu: edit_val(ID_HK_AMUMU_EDIT),
     };
     s.sanitize();
+    // Reflect canonicalized hotkey text back into the dialog inputs immediately.
+    let set_edit = |id: i32, txt: &str| {
+        if let Ok(h) = GetDlgItem(hwnd, id) {
+            let w = to_wide(txt);
+            let _ = SetWindowTextW(h, PCWSTR(w.as_ptr()));
+        }
+    };
+    set_edit(ID_HK_HIDE_EDIT, &s.hotkey_toggle_hide);
+    set_edit(ID_HK_WHALE_EDIT, &s.hotkey_char_whale);
+    set_edit(ID_HK_NAUT_EDIT, &s.hotkey_char_nautilus);
+    set_edit(ID_HK_AMUMU_EDIT, &s.hotkey_char_amumu);
     s
 }
 
@@ -732,6 +981,16 @@ unsafe fn apply_settings_to_controls(hwnd: HWND, s: &Settings, monitor_count: us
     set_check(ID_CLICK_CHECK, s.click_through);
     set_check(ID_STARTUP_CHECK, s.start_with_windows);
     set_check(ID_FULLSCREEN_CHECK, s.pause_on_fullscreen);
+    let set_edit = |id: i32, txt: &str| {
+        if let Ok(h) = GetDlgItem(hwnd, id) {
+            let w = to_wide(txt);
+            let _ = SetWindowTextW(h, PCWSTR(w.as_ptr()));
+        }
+    };
+    set_edit(ID_HK_HIDE_EDIT, &s.hotkey_toggle_hide);
+    set_edit(ID_HK_WHALE_EDIT, &s.hotkey_char_whale);
+    set_edit(ID_HK_NAUT_EDIT, &s.hotkey_char_nautilus);
+    set_edit(ID_HK_AMUMU_EDIT, &s.hotkey_char_amumu);
     update_slider_labels(hwnd);
 }
 
@@ -826,6 +1085,18 @@ unsafe extern "system" fn settings_wnd_proc(
                             WM_APP_SETTINGS_CHANGED,
                             WPARAM(0),
                             LPARAM(0),
+                        );
+                    }
+                }
+                ID_BTN_HELP => {
+                    if !state_ptr.is_null() {
+                        let st = &*state_ptr;
+                        let cur = read_controls_into_settings(hwnd, &st.monitors);
+                        show_help_about_dialog(
+                            cur.hotkey_toggle_hide,
+                            cur.hotkey_char_whale,
+                            cur.hotkey_char_nautilus,
+                            cur.hotkey_char_amumu,
                         );
                     }
                 }

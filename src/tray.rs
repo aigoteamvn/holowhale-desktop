@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::display::{is_monitor_selected, MonitorInfo};
-use crate::platform::windows::to_wide;
+use crate::platform::windows::{to_wide, APP_VERSION};
 use crate::settings::{AnimationMode, CharacterKind, Settings};
 use crate::window::WM_APP_TRAY;
 
@@ -43,6 +43,8 @@ pub enum TrayAction {
     ToggleClickThrough,
     ToggleAlwaysOnTop,
     OpenSettings,
+    OpenHelp,
+    OpenGitHub,
     Exit,
 }
 
@@ -57,6 +59,8 @@ const CMD_EXIT: u32 = 2008;
 const CMD_CHAR_WHALE: u32 = 2009;
 const CMD_CHAR_NAUTILUS: u32 = 2010;
 const CMD_CHAR_AMUMU: u32 = 2011;
+const CMD_HELP: u32 = 2012;
+const CMD_GITHUB: u32 = 2013;
 const CMD_MON_ALL: u32 = 2100;
 const CMD_MON_TOGGLE_BASE: u32 = 2101; // 2101..=2116
 const CMD_MON_SOLO_BASE: u32 = 2201;   // 2201..=2216
@@ -80,7 +84,7 @@ impl TrayIcon {
             ..Default::default()
         };
 
-        let tip = to_wide("HoloWhale Desktop");
+        let tip = to_wide(&format!("HoloWhale Desktop v{APP_VERSION}"));
         let len = tip.len().min(nid.szTip.len());
         nid.szTip[..len].copy_from_slice(&tip[..len]);
 
@@ -117,10 +121,21 @@ impl TrayIcon {
                 let _ = AppendMenuW(m, flags, id as usize, PCWSTR(w.as_ptr()));
             };
 
+            let with_hk = |label: &str, hk: &str| -> String {
+                if hk.is_empty() {
+                    label.to_string()
+                } else {
+                    format!("{label}\t{hk}")
+                }
+            };
+
             add_item(
                 menu,
                 CMD_TOGGLE_VISIBLE,
-                if visible { "Hide Overlay" } else { "Show Overlay" },
+                &with_hk(
+                    if visible { "Hide Overlay" } else { "Show Overlay" },
+                    &settings.hotkey_toggle_hide,
+                ),
                 MF_STRING,
             );
             add_item(
@@ -133,19 +148,19 @@ impl TrayIcon {
             add_item(
                 menu,
                 CMD_CHAR_WHALE,
-                "Character: Holographic Whale (Default)",
+                &with_hk("Character: Holographic Whale (Default)", &settings.hotkey_char_whale),
                 check(settings.character == CharacterKind::Whale),
             );
             add_item(
                 menu,
                 CMD_CHAR_NAUTILUS,
-                "Character: Nautilus (Titan of the Depths)",
+                &with_hk("Character: Nautilus (Titan of the Depths)", &settings.hotkey_char_nautilus),
                 check(settings.character == CharacterKind::Nautilus),
             );
             add_item(
                 menu,
                 CMD_CHAR_AMUMU,
-                "Character: Amumu (The Sad Mummy)",
+                &with_hk("Character: Amumu (The Sad Mummy)", &settings.hotkey_char_amumu),
                 check(settings.character == CharacterKind::Amumu),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -212,6 +227,14 @@ impl TrayIcon {
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(menu, CMD_SETTINGS, "Settings...", MF_STRING);
+            add_item(
+                menu,
+                CMD_HELP,
+                &format!("Help / Quick Guide (v{APP_VERSION})..."),
+                MF_STRING,
+            );
+            add_item(menu, CMD_GITHUB, "Open GitHub (Demos & Updates)", MF_STRING);
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(menu, CMD_EXIT, "Exit HoloWhale", MF_STRING);
 
             let mut pt = POINT::default();
@@ -248,6 +271,8 @@ impl TrayIcon {
                 CMD_TOGGLE_CLICK_THROUGH => Some(TrayAction::ToggleClickThrough),
                 CMD_TOGGLE_TOP => Some(TrayAction::ToggleAlwaysOnTop),
                 CMD_SETTINGS => Some(TrayAction::OpenSettings),
+                CMD_HELP => Some(TrayAction::OpenHelp),
+                CMD_GITHUB => Some(TrayAction::OpenGitHub),
                 CMD_EXIT => Some(TrayAction::Exit),
                 _ => None,
             }

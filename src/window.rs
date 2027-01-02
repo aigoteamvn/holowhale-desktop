@@ -19,10 +19,10 @@
 //!   per-pixel alpha surface directly.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{
@@ -30,21 +30,31 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostQuitMessage,
     RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HTTRANSPARENT,
     HWND_NOTOPMOST, HWND_TOPMOST, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_DPICHANGED, WM_HOTKEY, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::display::VirtualBounds;
 use crate::platform::windows::to_wide;
+use crate::settings::parse_hotkey;
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
 pub const WM_APP_SETTINGS_CHANGED: u32 = WM_APP + 2;
 pub const WM_APP_COMMAND: u32 = WM_APP + 3;
+
+pub const HOTKEY_ID_TOGGLE_HIDE: i32 = 1;
+pub const HOTKEY_ID_CHAR_WHALE: i32 = 2;
+pub const HOTKEY_ID_CHAR_NAUTILUS: i32 = 3;
+pub const HOTKEY_ID_CHAR_AMUMU: i32 = 4;
 
 const OVERLAY_CLASS_NAME: &str = "HoloWhaleOverlayClass";
 
@@ -56,6 +66,8 @@ pub struct WindowSignals {
     pub tray_clicked: AtomicBool,
     pub settings_changed: AtomicBool,
     pub should_quit: AtomicBool,
+    /// Bitmask of triggered `WM_HOTKEY` IDs (`1 << id`).
+    pub hotkey_mask: AtomicU32,
 }
 
 /// Native Win32 transparent overlay + DirectComposition visual tree.
@@ -302,6 +314,25 @@ impl OverlayWindow {
         debug!("Overlay click_through = {click_through}");
     }
 
+    /// Register (or re-register) global Win32 hotkeys for hide toggle and character switching.
+    pub fn register_hotkeys(&self, bindings: &[(i32, &str)]) {
+        unsafe {
+            for &(id, _) in bindings {
+                let _ = UnregisterHotKey(self.hwnd, id);
+            }
+            for &(id, spec) in bindings {
+                if let Some((mods, vk)) = parse_hotkey(spec) {
+                    match RegisterHotKey(self.hwnd, id, HOT_KEY_MODIFIERS(mods), vk) {
+                        Ok(()) => info!("Registered global hotkey id={id}: {spec}"),
+                        Err(err) => warn!(
+                            "Could not register global hotkey '{spec}' (id={id}): {err} (may already be in use)"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
     /// Show or hide the overlay without activating it.
     pub fn set_visible(&mut self, visible: bool) {
         if self.visible == visible {
@@ -321,6 +352,14 @@ impl OverlayWindow {
 impl Drop for OverlayWindow {
     fn drop(&mut self) {
         unsafe {
+            for id in [
+                HOTKEY_ID_TOGGLE_HIDE,
+                HOTKEY_ID_CHAR_WHALE,
+                HOTKEY_ID_CHAR_NAUTILUS,
+                HOTKEY_ID_CHAR_AMUMU,
+            ] {
+                let _ = UnregisterHotKey(self.hwnd, id);
+            }
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -365,6 +404,13 @@ unsafe extern "system" fn overlay_wnd_proc(
                 if !ptr.is_null() {
                     (*ptr).tray_clicked.store(true, Ordering::Release);
                 }
+            }
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            let id = wparam.0 as u32;
+            if !ptr.is_null() && id < 32 {
+                (*ptr).hotkey_mask.fetch_or(1u32 << id, Ordering::Release);
             }
             LRESULT(0)
         }

@@ -461,7 +461,8 @@ fn run_benchmark_suite(secs_per_case: f64, config_path: PathBuf) -> Result<(), S
 
 fn print_help() {
     println!(
-        "HoloWhale Desktop v1.3.0\n\
+        "HoloWhale Desktop v{}\n\
+         GitHub: https://github.com/aigoteamvn/holowhale-desktop\n\
          Usage: HoloWhale.exe [OPTIONS]\n\n\
          Options:\n\
          \t--character <whale|nautilus|amumu>  Select character (default: whale)\n\
@@ -471,6 +472,7 @@ fn print_help() {
          \t--duration <seconds>                Run live overlay for N seconds then exit cleanly\n\
          \t--screenshot <dir>                  Render character verification PNGs into <dir>\n\
          \t--benchmark <seconds>               Run live DirectComposition DX12 benchmark suite\n\
-         \t-h, --help                          Show this help"
+         \t-h, --help                          Show this help",
+        env!("CARGO_PKG_VERSION")
     );
 }

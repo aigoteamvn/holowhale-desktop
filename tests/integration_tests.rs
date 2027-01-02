@@ -13,7 +13,9 @@ use holowhale::renderer::nautilus::NautilusMeshBuilder;
 use holowhale::renderer::particles::{build_particles_2d, build_particles_3d};
 use holowhale::renderer::whale_2d::build_whale_2d;
 use holowhale::renderer::whale_3d::build_whale_3d;
-use holowhale::settings::{AnimationMode, CharacterKind, ParticleDensity, Settings};
+use holowhale::settings::{
+    normalize_hotkey, parse_hotkey, AnimationMode, CharacterKind, ParticleDensity, Settings,
+};
 
 fn mock_monitor(
     name: &str,
@@ -200,6 +202,10 @@ fn settings_sanitize_and_round_trip() {
         click_through: true,
         start_with_windows: false,
         pause_on_fullscreen: true,
+        hotkey_toggle_hide: "ctrl, shift, h".to_string(),
+        hotkey_char_whale: "alt+1".to_string(),
+        hotkey_char_nautilus: "none".to_string(),
+        hotkey_char_amumu: "not_a_real_key_combo".to_string(),
     };
     s.sanitize();
     assert_eq!(s.animation_speed, 10);
@@ -207,6 +213,20 @@ fn settings_sanitize_and_round_trip() {
     assert_eq!(s.glow_intensity, 100);
     assert_eq!(s.frame_rate, 60);
     assert_eq!(s.monitor_selection, "All");
+    assert_eq!(s.hotkey_toggle_hide, "Ctrl+Shift+H");
+    assert_eq!(s.hotkey_char_whale, "Alt+1");
+    assert_eq!(s.hotkey_char_nautilus, "");
+    assert_eq!(s.hotkey_char_amumu, "Ctrl+Shift+3");
+
+    // Verify default & custom Win32 hotkey parsing (MOD_CONTROL=2, MOD_SHIFT=4, MOD_NOREPEAT=0x4000)
+    assert_eq!(parse_hotkey("Ctrl+Shift+E"), Some((0x4006, b'E' as u32)));
+    assert_eq!(parse_hotkey("ctrl, shift, 1"), Some((0x4006, b'1' as u32)));
+    assert_eq!(parse_hotkey("Ctrl+Shift+2"), Some((0x4006, b'2' as u32)));
+    assert_eq!(parse_hotkey("Ctrl+Shift+3"), Some((0x4006, b'3' as u32)));
+    assert_eq!(parse_hotkey("Alt+F9"), Some((0x4001, 0x78)));
+    assert_eq!(parse_hotkey(""), None);
+    assert_eq!(parse_hotkey("None"), None);
+    assert_eq!(normalize_hotkey("ctrl, shift, e", "Ctrl+Shift+E"), "Ctrl+Shift+E");
 
     let tmp = std::env::temp_dir().join("holowhale_test_config.toml");
     s.save(&tmp).expect("save config");

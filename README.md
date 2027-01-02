@@ -136,14 +136,25 @@ target\release\HoloWhale.exe
 1. Copy `target\release\HoloWhale.exe` and `config.toml` into any folder (for example, `C:\Tools\HoloWhale\`).
 2. Run `HoloWhale.exe`.
 3. Right-click the cyan whale icon in the Windows system tray to:
-   - **Hide / Show Whale** (suspends rendering completely when hidden)
+   - **Hide / Show Overlay** (suspends rendering completely when hidden)
    - **Pause / Resume Animation** (0.00% CPU while paused)
    - Switch character between **Holographic Whale (Default)**, **Nautilus (Titan of the Depths)**, and **Amumu (The Sad Mummy)**
    - Switch between **Mode A: 2D Side-View** and **Mode B: 3D Swimming**
    - Pick active **Monitors** (`All Monitors`, toggle Monitor 1 / 2 / 3 / ..., or quick `Only Monitor N`)
    - Toggle **Click-Through** and **Always on Top**
-   - Open the native **Settings...** window
+   - Open the native **Settings...** window (including custom **Global Hotkeys**)
+   - Open **Help / Quick Guide (v1.3.1)...** or **Open GitHub (Demos & Updates)** directly in your browser
    - **Exit HoloWhale**
+
+### Global Hotkeys (Customizable in Settings or `config.toml`)
+| Default Shortcut | Action | `config.toml` Key |
+|---|---|---|
+| **`Ctrl+Shift+E`** | Toggle Hide / Show Overlay | `hotkey_toggle_hide` |
+| **`Ctrl+Shift+1`** | Switch to Holographic Whale | `hotkey_char_whale` |
+| **`Ctrl+Shift+2`** | Switch to Nautilus | `hotkey_char_nautilus` |
+| **`Ctrl+Shift+3`** | Switch to Amumu | `hotkey_char_amumu` |
+
+> Assign any `Ctrl` / `Shift` / `Alt` / `Win` + key combo (letters, digits, `F1`–`F12`, etc.) in **Settings → Global Hotkeys**, or leave blank / set `"None"` to disable a binding.
 
 ### Command-Line Options
 ```text
@@ -175,6 +186,10 @@ always_on_top = true
 click_through = true
 start_with_windows = false
 pause_on_fullscreen = true
+hotkey_toggle_hide = "Ctrl+Shift+E"
+hotkey_char_whale = "Ctrl+Shift+1"
+hotkey_char_nautilus = "Ctrl+Shift+2"
+hotkey_char_amumu = "Ctrl+Shift+3"
 ```
 
 ### High-Visual 3D Showcase (60 FPS, High Density)
