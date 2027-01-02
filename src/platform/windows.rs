@@ -265,6 +265,7 @@ pub fn open_github_page() {
 /// Show a non-blocking native Quick Guide & About dialog displaying the current version,
 /// active global hotkeys, usage tips, and a one-click option to open GitHub for demos & updates.
 pub fn show_help_about_dialog(
+    is_vi: bool,
     hk_hide: String,
     hk_whale: String,
     hk_naut: String,
@@ -274,35 +275,72 @@ pub fn show_help_about_dialog(
         return;
     }
     std::thread::spawn(move || {
-        fn fmt_hk(s: &str) -> &str {
-            if s.is_empty() { "Disabled" } else { s }
+        fn fmt_hk(s: &str, is_vi: bool) -> &str {
+            if s.is_empty() {
+                if is_vi { "Tắt" } else { "Disabled" }
+            } else {
+                s
+            }
         }
-        let title = to_wide(&format!("HoloWhale Desktop v{APP_VERSION} — Quick Guide & About"));
-        let body = to_wide(&format!(
-            "HoloWhale Desktop v{APP_VERSION}\n\
-             Native Rust + DirectX 12 Transparent Desktop Overlay\n\n\
-             CHARACTERS:\n\
-             • Holographic Whale (2D Side-View & 3D Swimming)\n\
-             • Nautilus (Q Wall-Hook + W/E Mid-Flight + R Creep Ult)\n\
-             • Amumu (Passive Curse + W/Q1/E/R/Q2 Combo + Cute Idles)\n\n\
-             ACTIVE GLOBAL HOTKEYS (change anytime in Settings):\n\
-             • Hide / Show Overlay:  {}\n\
-             • Switch to Whale:      {}\n\
-             • Switch to Nautilus:   {}\n\
-             • Switch to Amumu:      {}\n\n\
-             HOW TO USE:\n\
-             • Click the cyan whale icon in your Windows system tray (near the clock) \
-               to switch characters, modes, monitors (1, 2, 3, or All), or open Settings.\n\
-             • Click-Through lets you work normally behind the hologram.\n\
-             • Settings are saved automatically to config.toml next to HoloWhale.exe.\n\n\
-             GitHub (Demos, Full README & Updates):\n\
-             {GITHUB_URL}\n\n\
-             Open the GitHub page in your browser now?",
-            fmt_hk(&hk_hide),
-            fmt_hk(&hk_whale),
-            fmt_hk(&hk_naut),
-            fmt_hk(&hk_amumu),
-        ));
+        let (title_s, body_s) = if is_vi {
+            (
+                format!("HoloWhale Desktop v{APP_VERSION} — Hướng dẫn & Thông tin"),
+                format!(
+                    "HoloWhale Desktop v{APP_VERSION}\n\
+                     Ứng dụng Overlay Hologram 3D viết bằng Rust + DirectX 12\n\n\
+                     ĐỘNG VẬT:\n\
+                     • Cá Voi (2D & 3D), Chuồn Chuồn, Đom Đóm, Dế Mèn\n\n\
+                     TƯỚNG LOL:\n\
+                     • Nautilus, Amumu, Miss Fortune, Samira\n\n\
+                     PHÍM TẮT TOÀN HỆ THỐNG (đổi được trong Cài đặt):\n\
+                     • Ẩn / Hiện Overlay:  {}\n\
+                     • Chuyển Cá Voi:      {}\n\
+                     • Chuyển Nautilus:    {}\n\
+                     • Chuyển Amumu:       {}\n\n\
+                     CÁCH DÙNG:\n\
+                     • Nhấn biểu tượng cá voi xanh ở khay hệ thống (gần đồng hồ) để đổi nhân vật, ngôn ngữ (EN/VI), màn hình (1, 2, 3 hoặc Tất cả) hoặc mở Cài đặt.\n\
+                     • Chế độ Xuyên chuột cho phép làm việc bình thường phía sau hologram.\n\n\
+                     GitHub (Video Demo, README & Bản cập nhật):\n\
+                     {GITHUB_URL}\n\n\
+                     Mở trang GitHub trên trình duyệt ngay bây giờ?",
+                    fmt_hk(&hk_hide, true),
+                    fmt_hk(&hk_whale, true),
+                    fmt_hk(&hk_naut, true),
+                    fmt_hk(&hk_amumu, true),
+                ),
+            )
+        } else {
+            (
+                format!("HoloWhale Desktop v{APP_VERSION} — Quick Guide & About"),
+                format!(
+                    "HoloWhale Desktop v{APP_VERSION}\n\
+                     Native Rust + DirectX 12 Transparent Desktop Overlay\n\n\
+                     ANIMALS:\n\
+                     • Whale (2D Side-View & 3D), Dragonfly, Firefly, Cricket\n\n\
+                     LOL CHARACTERS:\n\
+                     • Nautilus, Amumu, Miss Fortune (Bullet Time), Samira (Style Rank S Inferno Trigger)\n\n\
+                     ACTIVE GLOBAL HOTKEYS (change anytime in Settings):\n\
+                     • Hide / Show Overlay:  {}\n\
+                     • Switch to Whale:      {}\n\
+                     • Switch to Nautilus:   {}\n\
+                     • Switch to Amumu:      {}\n\n\
+                     HOW TO USE:\n\
+                     • Click the cyan whale icon in your Windows system tray (near the clock) \
+                       to switch characters, language (EN/VI), monitors (1, 2, 3, or All), or open Settings.\n\
+                     • Click-Through lets you work normally behind the hologram.\n\
+                     • Settings are saved automatically to config.toml next to HoloWhale.exe.\n\n\
+                     GitHub (Demos, Full README & Updates):\n\
+                     {GITHUB_URL}\n\n\
+                     Open the GitHub page in your browser now?",
+                    fmt_hk(&hk_hide, false),
+                    fmt_hk(&hk_whale, false),
+                    fmt_hk(&hk_naut, false),
+                    fmt_hk(&hk_amumu, false),
+                ),
+            )
+        };
+        let title = to_wide(&title_s);
+        let body = to_wide(&body_s);
         let res = unsafe {
             MessageBoxW(
                 None,

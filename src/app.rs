@@ -13,6 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::animation::amumu::{AmumuController, AMUMU_TILE_H, AMUMU_TILE_W};
+use crate::animation::creatures::{CreatureController, CreatureKind, CREATURE_TILE_H, CREATURE_TILE_W};
+use crate::animation::lol_adc::{AdcController, AdcKind, ADC_TILE_H, ADC_TILE_W};
 use crate::animation::nautilus::{NautilusController, NAUTILUS_TILE_H, NAUTILUS_TILE_W};
 use crate::animation::swimming::{compute_tile_size, SwimmingController};
 use crate::display::{toggle_monitor_in_selection, DisplayLayout};
@@ -21,7 +23,7 @@ use crate::platform::windows::{
     set_start_with_windows, show_help_about_dialog, trim_working_set,
 };
 use crate::renderer::Renderer;
-use crate::settings::{AnimationMode, CharacterKind, Settings, SettingsWindow};
+use crate::settings::{AnimationMode, CharacterKind, Language, Settings, SettingsWindow};
 use crate::tray::{TrayAction, TrayIcon};
 use crate::window::{
     OverlayWindow, HOTKEY_ID_CHAR_AMUMU, HOTKEY_ID_CHAR_NAUTILUS, HOTKEY_ID_CHAR_WHALE,
@@ -37,6 +39,7 @@ pub struct RunOptions {
     pub monitor_override: Option<String>,
     pub run_duration_secs: Option<f64>,
     pub report_stats: bool,
+    pub open_settings_on_start: bool,
 }
 
 /// Measured runtime telemetry returned when `report_stats` is enabled.
@@ -69,8 +72,11 @@ pub struct App {
     swimming: SwimmingController,
     nautilus: NautilusController,
     amumu: AmumuController,
+    creature: CreatureController,
+    adc: AdcController,
     user_paused: bool,
     fullscreen_paused: bool,
+    trim_countdown: u8,
 }
 
 impl App {
@@ -120,7 +126,10 @@ impl App {
         trim_working_set();
 
         let tray = TrayIcon::create(window.hwnd())?;
-        let settings_window = SettingsWindow::new(settings.clone());
+        let mut settings_window = SettingsWindow::new(settings.clone());
+        if opts.open_settings_on_start {
+            settings_window.open(window.hwnd(), &settings, &layout.monitors);
+        }
 
         Ok(Self {
             renderer,
@@ -133,8 +142,11 @@ impl App {
             swimming: SwimmingController::new(),
             nautilus: NautilusController::new(),
             amumu: AmumuController::new(),
+            creature: CreatureController::new(CreatureKind::Dragonfly),
+            adc: AdcController::new(AdcKind::MissFortune),
             user_paused: false,
             fullscreen_paused: false,
+            trim_countdown: 5,
         })
     }
 
@@ -214,13 +226,13 @@ impl App {
                     self.handle_tray_action(TrayAction::ToggleVisible);
                 }
                 if hk_mask & (1u32 << HOTKEY_ID_CHAR_WHALE) != 0 {
-                    self.handle_tray_action(TrayAction::SetCharacterWhale);
+                    self.handle_tray_action(TrayAction::SetCharacter(CharacterKind::Whale));
                 }
                 if hk_mask & (1u32 << HOTKEY_ID_CHAR_NAUTILUS) != 0 {
-                    self.handle_tray_action(TrayAction::SetCharacterNautilus);
+                    self.handle_tray_action(TrayAction::SetCharacter(CharacterKind::Nautilus));
                 }
                 if hk_mask & (1u32 << HOTKEY_ID_CHAR_AMUMU) != 0 {
-                    self.handle_tray_action(TrayAction::SetCharacterAmumu);
+                    self.handle_tray_action(TrayAction::SetCharacter(CharacterKind::Amumu));
                 }
             }
             if self
@@ -317,6 +329,36 @@ impl App {
                             .render_amumu_frame(&pose, &self.settings)
                             .map(|()| pose.tile_offset)
                     }
+                    CharacterKind::Dragonfly | CharacterKind::Firefly | CharacterKind::Cricket => {
+                        let ck = match self.settings.character {
+                            CharacterKind::Dragonfly => CreatureKind::Dragonfly,
+                            CharacterKind::Firefly => CreatureKind::Firefly,
+                            _ => CreatureKind::Cricket,
+                        };
+                        self.creature.set_kind(ck);
+                        let pose = self.creature.update(dt, &self.settings, &self.layout);
+                        if self.renderer.size() != pose.tile_size {
+                            self.renderer.resize(pose.tile_size.0, pose.tile_size.1);
+                        }
+                        self.renderer
+                            .render_creature_frame(&pose, &self.settings)
+                            .map(|()| pose.tile_offset)
+                    }
+                    CharacterKind::MissFortune | CharacterKind::Samira => {
+                        let ak = if self.settings.character == CharacterKind::MissFortune {
+                            AdcKind::MissFortune
+                        } else {
+                            AdcKind::Samira
+                        };
+                        self.adc.set_kind(ak);
+                        let pose = self.adc.update(dt, &self.settings, &self.layout);
+                        if self.renderer.size() != pose.tile_size {
+                            self.renderer.resize(pose.tile_size.0, pose.tile_size.1);
+                        }
+                        self.renderer
+                            .render_adc_frame(&pose, &self.settings)
+                            .map(|()| pose.tile_offset)
+                    }
                 };
                 match render_res {
                     Err(err) => error!("Render error: {err}"),
@@ -324,9 +366,12 @@ impl App {
                         self.window.set_visual_offset(ox, oy);
                         let elapsed_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
                         frames_rendered += 1;
-                        // Trim one-time DX12 PSO compiler & startup pages right after warmup
-                        if frames_rendered == 5 {
-                            trim_working_set();
+                        // Reclaim one-time DX12 PSO compiler & buffer swap pages right after warmup/switch
+                        if self.trim_countdown > 0 {
+                            self.trim_countdown -= 1;
+                            if self.trim_countdown == 0 {
+                                trim_working_set();
+                            }
                         }
                         if frame_times_ms.len() < 10_000 {
                             frame_times_ms.push(elapsed_ms);
@@ -430,19 +475,14 @@ impl App {
                     trim_working_set();
                 }
             }
-            TrayAction::SetCharacterWhale => {
+            TrayAction::SetCharacter(kind) => {
                 let mut s = self.settings.clone();
-                s.character = CharacterKind::Whale;
+                s.character = kind;
                 self.apply_settings(s, true);
             }
-            TrayAction::SetCharacterNautilus => {
+            TrayAction::SetLanguage(lang) => {
                 let mut s = self.settings.clone();
-                s.character = CharacterKind::Nautilus;
-                self.apply_settings(s, true);
-            }
-            TrayAction::SetCharacterAmumu => {
-                let mut s = self.settings.clone();
-                s.character = CharacterKind::Amumu;
+                s.language = lang;
                 self.apply_settings(s, true);
             }
             TrayAction::SetModeA => {
@@ -494,6 +534,7 @@ impl App {
             }
             TrayAction::OpenHelp => {
                 show_help_about_dialog(
+                    self.settings.language == Language::Vi,
                     self.settings.hotkey_toggle_hide.clone(),
                     self.settings.hotkey_char_whale.clone(),
                     self.settings.hotkey_char_nautilus.clone(),
@@ -543,6 +584,7 @@ impl App {
             let (tile_w, tile_h) = active_tile_size(&self.layout, &self.settings);
             self.renderer.resize(tile_w, tile_h);
             let _ = self.window.commit_composition();
+            self.trim_countdown = 5;
             trim_working_set();
         }
 
@@ -573,6 +615,14 @@ fn active_tile_size(layout: &DisplayLayout, settings: &Settings) -> (u32, u32) {
         CharacterKind::Amumu => (
             AMUMU_TILE_W.min(layout.bounds.width.max(64) as u32),
             AMUMU_TILE_H.min(layout.bounds.height.max(64) as u32),
+        ),
+        CharacterKind::Dragonfly | CharacterKind::Firefly | CharacterKind::Cricket => (
+            CREATURE_TILE_W.min(layout.bounds.width.max(64) as u32),
+            CREATURE_TILE_H.min(layout.bounds.height.max(64) as u32),
+        ),
+        CharacterKind::MissFortune | CharacterKind::Samira => (
+            ADC_TILE_W.min(layout.bounds.width.max(64) as u32),
+            ADC_TILE_H.min(layout.bounds.height.max(64) as u32),
         ),
     }
 }

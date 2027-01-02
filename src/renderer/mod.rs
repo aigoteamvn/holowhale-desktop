@@ -3,6 +3,8 @@
 
 pub mod amumu;
 pub mod camera;
+pub mod creatures;
+pub mod lol_adc;
 pub mod nautilus;
 pub mod particles;
 pub mod shaders;
@@ -28,6 +30,8 @@ use wgpu::{
 };
 
 use crate::animation::amumu::AmumuPose;
+use crate::animation::creatures::CreaturePose;
+use crate::animation::lol_adc::AdcPose;
 use crate::animation::nautilus::NautilusPose;
 use crate::animation::swimming::WhalePose;
 use crate::renderer::camera::build_camera;
@@ -37,7 +41,7 @@ use crate::renderer::particles::{
 };
 use crate::renderer::shaders::{Pipelines, HDR_FORMAT};
 use crate::renderer::whale_2d::build_whale_2d;
-use crate::renderer::whale_3d::{build_whale_3d, WhaleGeometry};
+use crate::renderer::whale_3d::build_whale_3d;
 use crate::settings::{AnimationMode, ParticleDensity, Settings};
 
 #[repr(C)]
@@ -66,8 +70,8 @@ struct NautilusUniforms {
     params: [f32; 4],
 }
 
-const NAUT_MAX_VERTS: usize = 16_384;
-const NAUT_MAX_INDICES: usize = 49_152;
+const NAUT_MAX_VERTS: usize = 8_192;
+const NAUT_MAX_INDICES: usize = 24_576;
 
 struct GpuWhaleBuffers {
     mesh_vb: Buffer,
@@ -75,10 +79,18 @@ struct GpuWhaleBuffers {
     mesh_index_count: u32,
     skel_vb: Buffer,
     skel_vertex_count: u32,
+    quad_vb: Buffer,
+    quad_ib: Buffer,
+    particles_buf: Buffer,
+    particles_count: u32,
 }
 
 impl GpuWhaleBuffers {
-    fn upload(device: &Device, label: &str, geom: &WhaleGeometry) -> Self {
+    fn create(device: &Device, mode: AnimationMode, density: ParticleDensity) -> Self {
+        let (label, geom) = match mode {
+            AnimationMode::ModeA => ("Whale2D", build_whale_2d()),
+            AnimationMode::ModeB => ("Whale3D", build_whale_3d()),
+        };
         let mesh_vb = device.create_buffer_init(&BufferInitDescriptor {
             label: Some(&format!("{label} Mesh VB")),
             contents: bytemuck::cast_slice(&geom.mesh_vertices),
@@ -94,12 +106,78 @@ impl GpuWhaleBuffers {
             contents: bytemuck::cast_slice(&geom.skeleton_vertices),
             usage: BufferUsages::VERTEX,
         });
+        let quad_vb = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("Particle Quad VB"),
+            contents: bytemuck::cast_slice(&PARTICLE_QUAD_VERTICES),
+            usage: BufferUsages::VERTEX,
+        });
+        let quad_ib = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("Particle Quad IB"),
+            contents: bytemuck::cast_slice(&PARTICLE_QUAD_INDICES),
+            usage: BufferUsages::INDEX,
+        });
+        let (particles_buf, particles_count) = upload_mode_particles(device, mode, density);
         Self {
             mesh_vb,
             mesh_ib,
             mesh_index_count: geom.mesh_indices.len() as u32,
             skel_vb,
             skel_vertex_count: geom.skeleton_vertices.len() as u32,
+            quad_vb,
+            quad_ib,
+            particles_buf,
+            particles_count,
+        }
+    }
+}
+
+/// Lazily allocated GPU/CPU geometry buffers shared by Nautilus and Amumu.
+/// Dropped automatically when switching back to Whale to keep VRAM & RAM minimal.
+struct HologramGpuBuffers {
+    solid_vb: Buffer,
+    solid_ib: Buffer,
+    lines_vb: Buffer,
+    vfx_vb: Buffer,
+    vfx_ib: Buffer,
+    builder: NautilusMeshBuilder,
+}
+
+impl HologramGpuBuffers {
+    fn create(device: &Device) -> Self {
+        let vb_bytes = (NAUT_MAX_VERTS * std::mem::size_of::<NautilusVertex>()) as u64;
+        let ib_bytes = (NAUT_MAX_INDICES * std::mem::size_of::<u32>()) as u64;
+        Self {
+            solid_vb: device.create_buffer(&BufferDescriptor {
+                label: Some("Hologram Solid VB"),
+                size: vb_bytes,
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            solid_ib: device.create_buffer(&BufferDescriptor {
+                label: Some("Hologram Solid IB"),
+                size: ib_bytes,
+                usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            lines_vb: device.create_buffer(&BufferDescriptor {
+                label: Some("Hologram Lines VB"),
+                size: vb_bytes,
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            vfx_vb: device.create_buffer(&BufferDescriptor {
+                label: Some("Hologram VFX VB"),
+                size: vb_bytes,
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            vfx_ib: device.create_buffer(&BufferDescriptor {
+                label: Some("Hologram VFX IB"),
+                size: ib_bytes,
+                usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            builder: NautilusMeshBuilder::new(),
         }
     }
 }
@@ -135,18 +213,9 @@ pub struct Renderer {
     frame_bg: BindGroup,
     naut_ubuf: Buffer,
     naut_bg: BindGroup,
-    naut_solid_vb: Buffer,
-    naut_solid_ib: Buffer,
-    naut_lines_vb: Buffer,
-    naut_vfx_vb: Buffer,
-    naut_vfx_ib: Buffer,
-    naut_builder: NautilusMeshBuilder,
+    hologram: Option<HologramGpuBuffers>,
     active_mode: AnimationMode,
-    whale_bufs: GpuWhaleBuffers,
-    quad_vb: Buffer,
-    quad_ib: Buffer,
-    particles_buf: Buffer,
-    particles_count: u32,
+    whale: Option<GpuWhaleBuffers>,
     current_density: ParticleDensity,
     active_rects: [[f32; 4]; 4],
     active_rect_count: u32,
@@ -168,6 +237,11 @@ impl Renderer {
     ) -> Result<Self, String> {
         let instance = Instance::new(&wgpu::InstanceDescriptor {
             backends: Backends::DX12,
+            flags: if cfg!(debug_assertions) {
+                wgpu::InstanceFlags::default()
+            } else {
+                wgpu::InstanceFlags::empty()
+            },
             ..Default::default()
         });
 
@@ -188,6 +262,11 @@ impl Renderer {
     ) -> Result<Self, String> {
         let instance = Instance::new(&wgpu::InstanceDescriptor {
             backends: Backends::DX12,
+            flags: if cfg!(debug_assertions) {
+                wgpu::InstanceFlags::default()
+            } else {
+                wgpu::InstanceFlags::empty()
+            },
             ..Default::default()
         });
         Self::init_internal(instance, None, width, height, mode, density)
@@ -303,53 +382,8 @@ impl Renderer {
                 resource: naut_ubuf.as_entire_binding(),
             }],
         });
-        let naut_vb_bytes = (NAUT_MAX_VERTS * std::mem::size_of::<NautilusVertex>()) as u64;
-        let naut_ib_bytes = (NAUT_MAX_INDICES * std::mem::size_of::<u32>()) as u64;
-        let naut_solid_vb = device.create_buffer(&BufferDescriptor {
-            label: Some("Nautilus Solid VB"),
-            size: naut_vb_bytes,
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let naut_solid_ib = device.create_buffer(&BufferDescriptor {
-            label: Some("Nautilus Solid IB"),
-            size: naut_ib_bytes,
-            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let naut_lines_vb = device.create_buffer(&BufferDescriptor {
-            label: Some("Nautilus Neon Border VB"),
-            size: naut_vb_bytes,
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let naut_vfx_vb = device.create_buffer(&BufferDescriptor {
-            label: Some("Nautilus VFX VB"),
-            size: naut_vb_bytes,
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let naut_vfx_ib = device.create_buffer(&BufferDescriptor {
-            label: Some("Nautilus VFX IB"),
-            size: naut_ib_bytes,
-            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
 
-        let whale_bufs = upload_mode_geometry(&device, mode);
-        let (particles_buf, particles_count) = upload_mode_particles(&device, mode, density);
-
-        let quad_vb = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("Particle Quad VB"),
-            contents: bytemuck::cast_slice(&PARTICLE_QUAD_VERTICES),
-            usage: BufferUsages::VERTEX,
-        });
-        let quad_ib = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("Particle Quad IB"),
-            contents: bytemuck::cast_slice(&PARTICLE_QUAD_INDICES),
-            usage: BufferUsages::INDEX,
-        });
-
+        // Mutually exclusive lazy GPU buffers: allocate only the active character's buffers!
         let targets = create_offscreen_targets(&device, &pipelines, &sampler, width, height);
 
         info!(
@@ -373,18 +407,9 @@ impl Renderer {
             frame_bg,
             naut_ubuf,
             naut_bg,
-            naut_solid_vb,
-            naut_solid_ib,
-            naut_lines_vb,
-            naut_vfx_vb,
-            naut_vfx_ib,
-            naut_builder: NautilusMeshBuilder::new(),
+            hologram: None,
             active_mode: mode,
-            whale_bufs,
-            quad_vb,
-            quad_ib,
-            particles_buf,
-            particles_count,
+            whale: None,
             current_density: density,
             active_rects: [[0.0; 4]; 4],
             active_rect_count: 0,
@@ -430,20 +455,17 @@ impl Renderer {
     pub fn set_mode_and_density(&mut self, mode: AnimationMode, density: ParticleDensity) {
         let mode_changed = self.active_mode != mode;
         let density_changed = self.current_density != density;
-        if mode_changed {
-            self.whale_bufs = upload_mode_geometry(&self.device, mode);
-            self.active_mode = mode;
-        }
         if mode_changed || density_changed {
-            let (pbuf, pcount) = upload_mode_particles(&self.device, mode, density);
-            self.particles_buf = pbuf;
-            self.particles_count = pcount;
+            self.active_mode = mode;
             self.current_density = density;
-            info!(
-                "Updated GPU buffers: mode={:?} particles={}",
-                mode,
-                density.particle_count()
-            );
+            if self.whale.is_some() {
+                self.whale = Some(GpuWhaleBuffers::create(&self.device, mode, density));
+                info!(
+                    "Updated Whale GPU buffers: mode={:?} particles={}",
+                    mode,
+                    density.particle_count()
+                );
+            }
         }
     }
 
@@ -580,6 +602,88 @@ impl Renderer {
         });
         let out_view = out_tex.create_view(&TextureViewDescriptor::default());
         self.encode_amumu_and_submit(pose, settings, &out_view);
+        self.readback_texture_to_png(&out_tex, w, h, path, dark_backdrop)
+    }
+
+    /// Render one live Animal creature frame (Dragonfly / Firefly / Cricket).
+    pub fn render_creature_frame(
+        &mut self,
+        pose: &CreaturePose,
+        settings: &Settings,
+    ) -> Result<(), String> {
+        let Some(ref surface) = self.surface else {
+            return Ok(());
+        };
+        let frame = match surface.get_current_texture() {
+            Ok(f) => f,
+            Err(SurfaceError::Lost | SurfaceError::Outdated) => {
+                surface.configure(&self.device, &self.surface_config);
+                return Ok(());
+            }
+            Err(SurfaceError::Timeout) => return Ok(()),
+            Err(e) => return Err(format!("get_current_texture failed: {e}")),
+        };
+        let view = frame
+            .texture
+            .create_view(&TextureViewDescriptor::default());
+        self.encode_creature_and_submit(pose, settings, &view);
+        frame.present();
+        Ok(())
+    }
+
+    pub fn render_creature_to_png(
+        &mut self,
+        pose: &CreaturePose,
+        settings: &Settings,
+        path: &Path,
+        dark_backdrop: bool,
+    ) -> Result<(), String> {
+        let w = self.surface_config.width;
+        let h = self.surface_config.height;
+        let out_tex = self.make_copy_target(w, h);
+        let out_view = out_tex.create_view(&TextureViewDescriptor::default());
+        self.encode_creature_and_submit(pose, settings, &out_view);
+        self.readback_texture_to_png(&out_tex, w, h, path, dark_backdrop)
+    }
+
+    /// Render one live LoL ADC frame (Miss Fortune / Samira).
+    pub fn render_adc_frame(
+        &mut self,
+        pose: &AdcPose,
+        settings: &Settings,
+    ) -> Result<(), String> {
+        let Some(ref surface) = self.surface else {
+            return Ok(());
+        };
+        let frame = match surface.get_current_texture() {
+            Ok(f) => f,
+            Err(SurfaceError::Lost | SurfaceError::Outdated) => {
+                surface.configure(&self.device, &self.surface_config);
+                return Ok(());
+            }
+            Err(SurfaceError::Timeout) => return Ok(()),
+            Err(e) => return Err(format!("get_current_texture failed: {e}")),
+        };
+        let view = frame
+            .texture
+            .create_view(&TextureViewDescriptor::default());
+        self.encode_adc_and_submit(pose, settings, &view);
+        frame.present();
+        Ok(())
+    }
+
+    pub fn render_adc_to_png(
+        &mut self,
+        pose: &AdcPose,
+        settings: &Settings,
+        path: &Path,
+        dark_backdrop: bool,
+    ) -> Result<(), String> {
+        let w = self.surface_config.width;
+        let h = self.surface_config.height;
+        let out_tex = self.make_copy_target(w, h);
+        let out_view = out_tex.create_view(&TextureViewDescriptor::default());
+        self.encode_adc_and_submit(pose, settings, &out_view);
         self.readback_texture_to_png(&out_tex, w, h, path, dark_backdrop)
     }
 
@@ -879,7 +983,11 @@ impl Renderer {
         settings: &Settings,
         final_view: &TextureView,
     ) {
-        self.naut_builder.build(pose);
+        self.whale = None;
+        let holo = self
+            .hologram
+            .get_or_insert_with(|| HologramGpuBuffers::create(&self.device));
+        holo.builder.build(pose);
         self.encode_hologram_and_submit(pose.time, pose.tile_rect_norm, settings, final_view);
     }
 
@@ -889,7 +997,39 @@ impl Renderer {
         settings: &Settings,
         final_view: &TextureView,
     ) {
-        self.naut_builder.build_amumu(pose);
+        self.whale = None;
+        let holo = self
+            .hologram
+            .get_or_insert_with(|| HologramGpuBuffers::create(&self.device));
+        holo.builder.build_amumu(pose);
+        self.encode_hologram_and_submit(pose.time, pose.tile_rect_norm, settings, final_view);
+    }
+
+    fn encode_creature_and_submit(
+        &mut self,
+        pose: &CreaturePose,
+        settings: &Settings,
+        final_view: &TextureView,
+    ) {
+        self.whale = None;
+        let holo = self
+            .hologram
+            .get_or_insert_with(|| HologramGpuBuffers::create(&self.device));
+        holo.builder.build_creature(pose);
+        self.encode_hologram_and_submit(pose.time, pose.tile_rect_norm, settings, final_view);
+    }
+
+    fn encode_adc_and_submit(
+        &mut self,
+        pose: &AdcPose,
+        settings: &Settings,
+        final_view: &TextureView,
+    ) {
+        self.whale = None;
+        let holo = self
+            .hologram
+            .get_or_insert_with(|| HologramGpuBuffers::create(&self.device));
+        holo.builder.build_adc(pose);
         self.encode_hologram_and_submit(pose.time, pose.tile_rect_norm, settings, final_view);
     }
 
@@ -900,6 +1040,9 @@ impl Renderer {
         settings: &Settings,
         final_view: &TextureView,
     ) {
+        let Some(ref holo) = self.hologram else {
+            return;
+        };
         let aspect = self.surface_config.width.max(1) as f32
             / self.surface_config.height.max(1) as f32;
         let proj = glam::Mat4::orthographic_rh(-aspect, aspect, -1.0, 1.0, -4.0, 4.0);
@@ -913,42 +1056,42 @@ impl Renderer {
         self.queue
             .write_buffer(&self.naut_ubuf, 0, bytemuck::bytes_of(&uniforms));
 
-        let solid_v = self.naut_builder.solid_verts.len().min(NAUT_MAX_VERTS);
-        let solid_i = self.naut_builder.solid_indices.len().min(NAUT_MAX_INDICES);
+        let solid_v = holo.builder.solid_verts.len().min(NAUT_MAX_VERTS);
+        let solid_i = holo.builder.solid_indices.len().min(NAUT_MAX_INDICES);
         if solid_v > 0 && solid_i > 0 {
             self.queue.write_buffer(
-                &self.naut_solid_vb,
+                &holo.solid_vb,
                 0,
-                bytemuck::cast_slice(&self.naut_builder.solid_verts[..solid_v]),
+                bytemuck::cast_slice(&holo.builder.solid_verts[..solid_v]),
             );
             self.queue.write_buffer(
-                &self.naut_solid_ib,
+                &holo.solid_ib,
                 0,
-                bytemuck::cast_slice(&self.naut_builder.solid_indices[..solid_i]),
+                bytemuck::cast_slice(&holo.builder.solid_indices[..solid_i]),
             );
         }
 
-        let line_v = self.naut_builder.line_verts.len().min(NAUT_MAX_VERTS);
+        let line_v = holo.builder.line_verts.len().min(NAUT_MAX_VERTS);
         if line_v > 0 {
             self.queue.write_buffer(
-                &self.naut_lines_vb,
+                &holo.lines_vb,
                 0,
-                bytemuck::cast_slice(&self.naut_builder.line_verts[..line_v]),
+                bytemuck::cast_slice(&holo.builder.line_verts[..line_v]),
             );
         }
 
-        let vfx_v = self.naut_builder.vfx_verts.len().min(NAUT_MAX_VERTS);
-        let vfx_i = self.naut_builder.vfx_indices.len().min(NAUT_MAX_INDICES);
+        let vfx_v = holo.builder.vfx_verts.len().min(NAUT_MAX_VERTS);
+        let vfx_i = holo.builder.vfx_indices.len().min(NAUT_MAX_INDICES);
         if vfx_v > 0 && vfx_i > 0 {
             self.queue.write_buffer(
-                &self.naut_vfx_vb,
+                &holo.vfx_vb,
                 0,
-                bytemuck::cast_slice(&self.naut_builder.vfx_verts[..vfx_v]),
+                bytemuck::cast_slice(&holo.builder.vfx_verts[..vfx_v]),
             );
             self.queue.write_buffer(
-                &self.naut_vfx_ib,
+                &holo.vfx_ib,
                 0,
-                bytemuck::cast_slice(&self.naut_builder.vfx_indices[..vfx_i]),
+                bytemuck::cast_slice(&holo.builder.vfx_indices[..vfx_i]),
             );
         }
 
@@ -986,21 +1129,21 @@ impl Renderer {
             if solid_i > 0 {
                 pass.set_pipeline(&self.pipelines.nautilus_solid);
                 pass.set_bind_group(0, &self.naut_bg, &[]);
-                pass.set_vertex_buffer(0, self.naut_solid_vb.slice(..));
-                pass.set_index_buffer(self.naut_solid_ib.slice(..), IndexFormat::Uint32);
+                pass.set_vertex_buffer(0, holo.solid_vb.slice(..));
+                pass.set_index_buffer(holo.solid_ib.slice(..), IndexFormat::Uint32);
                 pass.draw_indexed(0..solid_i as u32, 0, 0..1);
             }
             if line_v > 0 {
                 pass.set_pipeline(&self.pipelines.nautilus_lines);
                 pass.set_bind_group(0, &self.naut_bg, &[]);
-                pass.set_vertex_buffer(0, self.naut_lines_vb.slice(..));
+                pass.set_vertex_buffer(0, holo.lines_vb.slice(..));
                 pass.draw(0..line_v as u32, 0..1);
             }
             if vfx_i > 0 {
                 pass.set_pipeline(&self.pipelines.nautilus_vfx);
                 pass.set_bind_group(0, &self.naut_bg, &[]);
-                pass.set_vertex_buffer(0, self.naut_vfx_vb.slice(..));
-                pass.set_index_buffer(self.naut_vfx_ib.slice(..), IndexFormat::Uint32);
+                pass.set_vertex_buffer(0, holo.vfx_vb.slice(..));
+                pass.set_index_buffer(holo.vfx_ib.slice(..), IndexFormat::Uint32);
                 pass.draw_indexed(0..vfx_i as u32, 0, 0..1);
             }
         }
@@ -1056,7 +1199,14 @@ impl Renderer {
         self.queue.submit(std::iter::once(encoder.finish()));
     }
 
-    fn encode_and_submit(&self, pose: &WhalePose, settings: &Settings, final_view: &TextureView) {
+    fn encode_and_submit(&mut self, pose: &WhalePose, settings: &Settings, final_view: &TextureView) {
+        self.hologram = None;
+        let mode = self.active_mode;
+        let density = self.current_density;
+        let whale = self
+            .whale
+            .get_or_insert_with(|| GpuWhaleBuffers::create(&self.device, mode, density));
+
         let aspect = self.surface_config.width.max(1) as f32
             / self.surface_config.height.max(1) as f32;
         let cam = build_camera(settings.animation_mode, aspect);
@@ -1114,23 +1264,23 @@ impl Renderer {
             // 1a. Translucent volumetric body shell
             pass.set_pipeline(&self.pipelines.whale_mesh);
             pass.set_bind_group(0, &self.frame_bg, &[]);
-            pass.set_vertex_buffer(0, self.whale_bufs.mesh_vb.slice(..));
-            pass.set_index_buffer(self.whale_bufs.mesh_ib.slice(..), IndexFormat::Uint32);
-            pass.draw_indexed(0..self.whale_bufs.mesh_index_count, 0, 0..1);
+            pass.set_vertex_buffer(0, whale.mesh_vb.slice(..));
+            pass.set_index_buffer(whale.mesh_ib.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(0..whale.mesh_index_count, 0, 0..1);
 
             // 1b. Glowing neon skeleton, ribs & wireframe
             pass.set_pipeline(&self.pipelines.skeleton);
             pass.set_bind_group(0, &self.frame_bg, &[]);
-            pass.set_vertex_buffer(0, self.whale_bufs.skel_vb.slice(..));
-            pass.draw(0..self.whale_bufs.skel_vertex_count, 0..1);
+            pass.set_vertex_buffer(0, whale.skel_vb.slice(..));
+            pass.draw(0..whale.skel_vertex_count, 0..1);
 
             // 1c. Thousands of GPU-instanced luminous particles & trails
             pass.set_pipeline(&self.pipelines.particles);
             pass.set_bind_group(0, &self.frame_bg, &[]);
-            pass.set_vertex_buffer(0, self.quad_vb.slice(..));
-            pass.set_vertex_buffer(1, self.particles_buf.slice(..));
-            pass.set_index_buffer(self.quad_ib.slice(..), IndexFormat::Uint16);
-            pass.draw_indexed(0..6, 0, 0..self.particles_count);
+            pass.set_vertex_buffer(0, whale.quad_vb.slice(..));
+            pass.set_vertex_buffer(1, whale.particles_buf.slice(..));
+            pass.set_index_buffer(whale.quad_ib.slice(..), IndexFormat::Uint16);
+            pass.draw_indexed(0..6, 0, 0..whale.particles_count);
         }
 
         // Passes 2-4: Quarter-resolution separable Gaussian bloom (skipped entirely when glow=0%)
@@ -1217,19 +1367,6 @@ impl Renderer {
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
-    }
-}
-
-fn upload_mode_geometry(device: &Device, mode: AnimationMode) -> GpuWhaleBuffers {
-    match mode {
-        AnimationMode::ModeA => {
-            let geom = build_whale_2d();
-            GpuWhaleBuffers::upload(device, "Whale2D", &geom)
-        }
-        AnimationMode::ModeB => {
-            let geom = build_whale_3d();
-            GpuWhaleBuffers::upload(device, "Whale3D", &geom)
-        }
     }
 }
 

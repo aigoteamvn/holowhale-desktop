@@ -1,8 +1,8 @@
 # HoloWhale Desktop
 
-A lightweight, native Rust Windows desktop overlay (**~20 MB RAM, < 1% CPU**) that renders animated holographic characters — **Holographic Whale**, **Nautilus**, and **Amumu** — transparently across single, dual, or triple external monitors.
+A lightweight, native Rust Windows desktop overlay (**2.88 MB standalone exe · ~22 MB RAM · 0.34% CPU**) that renders **8 animated holographic characters** grouped into **Animals** (`Whale`, `Dragonfly` / `Chuồn Chuồn`, `Firefly` / `Đom Đóm`, `Cricket` / `Dế Mèn`) and **LoL Characters** (`Nautilus`, `Amumu`, `Miss Fortune`, `Samira`) transparently across single, dual, or triple external monitors.
 
-Built directly on **Win32**, **DirectComposition**, and **`wgpu` (DirectX 12 + WGSL)** — no Electron, no browser engine, no opaque window box, and no wallpaper replacement.
+Built directly on **Win32**, **DirectComposition**, and **`wgpu` (DirectX 12 + WGSL)** — no Electron, no browser engine, no opaque window box, and no wallpaper replacement. Includes a custom **modern dark native Settings UI** with **English / Vietnamese (`EN` / `VI`)** support, Featured quick-picks + scalable Group/Character dropdowns, and click-to-capture global hotkeys.
 
 ---
 
@@ -19,42 +19,45 @@ Built directly on **Win32**, **DirectComposition**, and **`wgpu` (DirectX 12 + W
 
 ---
 
-## Visual Modes
+## Character Groups & Visual Modes
 
-### Mode A — 2D Side-View Swimming
-- Right-facing anatomical humpback/blue whale profile swimming continuously across Monitor 1 and Monitor 2 without restarting or clipping.
-- Translucent electric-blue holographic body shell with Fresnel edge glow, glowing vertebral spine, 16 depth-shaded curved ribs, skull/jaw, ventral throat pleats, animated pectoral flipper, and crescent tail flukes.
-- Thousands of GPU-instanced cyan/turquoise surface particles, streaming wake trails, and ambient stardust.
-- Automatic vertical swim-corridor adaptation when monitors have different heights or DPI scaling factors.
+### Group 1: Animals
+- **Holographic Whale (Default — Mode A 2D & Mode B 3D)**:
+  - **Mode A (2D Side-View)**: Right-facing anatomical whale swimming continuously across monitors with glowing spine, 16 ribs, animated flipper/flukes, and thousands of GPU-instanced cyan/turquoise particles.
+  - **Mode B (3D Holographic)**: Procedural 3D lofted whale geometry with full 3D internal ribcage/skeleton and perspective camera turning smoothly toward and away from the viewer.
+- **Chuồn Chuồn (Dragonfly)**: Iridescent cyan/sapphire/violet 4-wing crystal wireframe dragonfly with segmented abdomen, agile figure-8 hovers, high-speed darts with stardust trails, wing-flutter rests, and **water-skim tail dips** creating glowing concentric ripples.
+- **Đom Đóm (Firefly)**: Warm golden-chartreuse lantern firefly with curved antennae, fluttering gossamer wings, rhythmic **bioluminescent flash pulse rings**, lazy figure-8 waltzes, and **3 companion winged firefly wisps** dancing around it.
+- **Dế Mèn (Cricket)**: Spirited emerald-jade & neon gold armored cricket with sweeping antennae, Z-folded hind legs performing **crouch-and-launch high parabolic leaps**, brisk starlight scuttles, and joyful **wing-rub musical chirp serenades** emitting soundwave rings & floating `♪` notes.
 
-### Mode B — 3D Holographic Swimming
-- Procedural 3D lofted whale geometry (body mesh, sculpted 3D pectoral flippers with leading-edge tubercles, sculpted 3D crescent tail flukes, and dorsal fin).
-- Full 3D internal skeletal overlay: vertebral spine, dorsal neural processes, 16 pairs of curved 3D thoracic ribs, 3D skull/rostrum/mandible, flipper bone rays, and neon wireframe streamlines.
-- Perspective camera with smooth 3D trajectories that bank, glide toward and away from the viewer, and sweep seamlessly across both monitors.
-
-### Nautilus — Titan of the Depths (Optional Character)
-- Digital holographic wireframe + sheer Fresnel border style matching the Holographic Whale (domed 3-port diving helmet, overarching angular shoulder yoke, twin blazing molten-orange visor eyes, glowing turquoise armor seams, colossal ornate barbed anchor + linked chain).
-- **Q → W + E Mid-Flight Wall-Hook Combo**: Hooks to screen wall edges and activates **W (Titan's Wrath)** shield + **E (Riptide)** concentric water-geyser rings on the fly toward the wall.
-- **Open-Screen Abilities**: Performs standalone **W**, **E**, and **R (Depth Charge)** ultimate chasing and knocking up a randomly spawned crimson holographic minion creep.
-- **Starlight Walk Footsteps**: Leaves glowing 4-point starlight footprints, expanding cyan ripples, and dispersing stardust while walking.
-
-### Amumu — The Sad Mummy (Optional Character)
-- Digital holographic emerald-mint bandage wireframe + sheer Fresnel border shell, floating head-bandage loop, glowing warm golden-yellow sad eyes, shimmering cyan teardrops, and floating Egyptian runes.
-- **Full All-In Lockdown Combo on Spawned Creeps**: **W (Despair)** glowing tear pool → **Q1 (Bandage Toss, 2 charges)** stun & pull → **Auto-Attack** applying **Passive (Cursed Touch)** → **E (Tantrum)** radial shockwave → **R (Curse of the Sad Mummy)** Egyptian mandala entangling & stunning all nearby creeps → **Auto-Attack** → **Q2** 2nd bandage charge chain.
-- **Cute Desktop Behaviors**: Splash-art `SitSad` idle (chin in hand with floating cyan runes & palm magic), `ExcitedHop` when creeps spawn, `Sulk` when they fade away, and bouncy `Walk` leaving starlight + teardrop footsteps.
+### Group 2: LoL Characters
+- **Nautilus (Titan of the Depths)**: Digital holographic diving helmet + anchor/chain; **Q → W + E mid-flight wall-hook combo**, open-screen W/E, **R (Depth Charge)** knocking up a spawned crimson minion creep, and starlight walk footsteps.
+- **Amumu (The Sad Mummy)**: Emerald-mint bandage wireframe + golden sad eyes + floating Egyptian runes; full **W → Q1 → Auto (Passive: Cursed Touch) → E → R (Curse of the Sad Mummy) → Auto → Q2** lockdown combo on 3 spawned creeps + cute `SitSad`, `ExcitedHop`, and `Sulk` behaviors.
+- **Miss Fortune (Bounty Hunter)**: Holographic tricorn captain's hat + plume, flowing crimson-rose hair ribbons, twin pistols *Shock & Awe*, **W (Strut)** golden speed aura, **Q (Double Up)** shot + critical ricochet burst, **E (Make It Rain)** sky bullet shower, and **R (Bullet Time)** sweeping laser-bullet cone across 3 creeps.
+- **Samira (Desert Rose)**: Eyepatch + sweeping scarf + claymore sword & pistol, floating holographic **Style Rank (`E → D → C → B → A → S`)** medallion, **Q (Flair)**, **E (Wild Rush)** sword dash, **W (Blade Whirl)** 360° twin slash vortex, and **R (Inferno Trigger)** Style-S omnidirectional bullet cyclone.
 
 ---
 
 ## Screenshots
 
-| Mode / Character | Rendered Preview | Transparent / Skill View |
+### Animals Group
+| Character | Rendered Preview | Transparent / Companion View |
 |---|---|---|
-| **Whale — Mode A (2D Side-View)** | ![Mode A 2D Side-View](screenshots/holowhale_mode_a_2d_preview.png) | [holowhale_mode_a_2d_transparent.png](screenshots/holowhale_mode_a_2d_transparent.png) |
-| **Whale — Mode B (3D Swimming)** | ![Mode B 3D Swimming](screenshots/holowhale_mode_b_3d_preview.png) | [holowhale_mode_b_3d_transparent.png](screenshots/holowhale_mode_b_3d_transparent.png) |
-| **Nautilus — Q → W + E Wall Hook** | ![Nautilus Q W E Combo](screenshots/nautilus_q_hook.png) | ![Nautilus Walk Stars](screenshots/nautilus_walk_stars.png) |
-| **Nautilus — R Depth Charge & Creep** | ![Nautilus R Depth Charge](screenshots/nautilus_r_depth_charge.png) | ![Nautilus E Riptide](screenshots/nautilus_e_riptide.png) |
+| **Whale — Mode A (2D)** | ![Mode A 2D Side-View](screenshots/holowhale_mode_a_2d_preview.png) | [holowhale_mode_a_2d_transparent.png](screenshots/holowhale_mode_a_2d_transparent.png) |
+| **Whale — Mode B (3D)** | ![Mode B 3D Swimming](screenshots/holowhale_mode_b_3d_preview.png) | [holowhale_mode_b_3d_transparent.png](screenshots/holowhale_mode_b_3d_transparent.png) |
+| **Chuồn Chuồn (Dragonfly) & Đom Đóm (Firefly)** | ![Chuon Chuon Dragonfly](screenshots/animal_dragonfly.png) | ![Dom Dom Firefly](screenshots/animal_firefly.png) |
+| **Dế Mèn (Cricket — Musical Chirp)** | ![De Men Cricket](screenshots/animal_cricket.png) | High parabolic leaps + `♪` chirp serenade |
+
+### LoL Characters Group
+| Character | Rendered Preview | Secondary Action / Skill View |
+|---|---|---|
+| **Nautilus — Q → W + E & Walk Stars** | ![Nautilus Q W E Combo](screenshots/nautilus_q_hook.png) | ![Nautilus Walk Stars](screenshots/nautilus_walk_stars.png) |
+| **Nautilus — R Depth Charge & E Riptide** | ![Nautilus R Depth Charge](screenshots/nautilus_r_depth_charge.png) | ![Nautilus E Riptide](screenshots/nautilus_e_riptide.png) |
 | **Amumu — SitSad & Q Bandage Toss** | ![Amumu SitSad](screenshots/amumu_sit_sad.png) | ![Amumu Q Bandage Toss](screenshots/amumu_q_bandage.png) |
 | **Amumu — W/E Tantrum & R Curse** | ![Amumu W E Tantrum](screenshots/amumu_w_e_tantrum.png) | ![Amumu R Curse](screenshots/amumu_r_curse.png) |
+| **Miss Fortune (R Bullet Time) & Samira (S-Rank R)** | ![Miss Fortune Bullet Time](screenshots/lol_missfortune_r.png) | ![Samira Inferno Trigger](screenshots/lol_samira_r.png) |
+
+### Modern Dark Settings UI (Zero External UI Frameworks)
+![Modern Dark Settings UI](screenshots/settings_modern_ui.png)
 
 ---
 
@@ -138,12 +141,12 @@ target\release\HoloWhale.exe
 3. Right-click the cyan whale icon in the Windows system tray to:
    - **Hide / Show Overlay** (suspends rendering completely when hidden)
    - **Pause / Resume Animation** (0.00% CPU while paused)
-   - Switch character between **Holographic Whale (Default)**, **Nautilus (Titan of the Depths)**, and **Amumu (The Sad Mummy)**
+   - Switch character via categorized submenus: **Animals** (`Whale`, `Chuồn Chuồn`, `Đom Đóm`, `Dế Mèn`) and **LoL Characters** (`Nautilus`, `Amumu`, `Miss Fortune`, `Samira`)
    - Switch between **Mode A: 2D Side-View** and **Mode B: 3D Swimming**
    - Pick active **Monitors** (`All Monitors`, toggle Monitor 1 / 2 / 3 / ..., or quick `Only Monitor N`)
    - Toggle **Click-Through** and **Always on Top**
-   - Open the native **Settings...** window (including custom **Global Hotkeys**)
-   - Open **Help / Quick Guide (v1.3.1)...** or **Open GitHub (Demos & Updates)** directly in your browser
+   - Open the **Modern Dark Settings...** window (category tabs, draggable sliders, toggle switches, and click-to-capture **Global Hotkeys**)
+   - Open **Help / Quick Guide (v1.4.0)...** or **Open GitHub (Demos & Updates)** directly in your browser
    - **Exit HoloWhale**
 
 ### Global Hotkeys (Customizable in Settings or `config.toml`)
@@ -159,7 +162,7 @@ target\release\HoloWhale.exe
 ### Command-Line Options
 ```text
 HoloWhale.exe [OPTIONS]
-  --character <whale|nautilus|amumu>  Select character (default: whale)
+  --character <whale|dragonfly|firefly|cricket|nautilus|amumu|missfortune|samira>
   --mode <a|b>                  Start in Mode A (2D side-view) or Mode B (3D swimming)
   --monitors <spec>       Monitor selection: all, 1, 2, 3, 1,2, 2,3, 1,3, 1,2,3, or device names
   --config <path>         Path to config.toml

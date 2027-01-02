@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::display::{is_monitor_selected, MonitorInfo};
 use crate::platform::windows::{to_wide, APP_VERSION};
-use crate::settings::{AnimationMode, CharacterKind, Settings};
+use crate::settings::{AnimationMode, CharacterGroup, CharacterKind, Language, Settings};
 use crate::window::WM_APP_TRAY;
 
 const TRAY_UID: u32 = 1001;
@@ -32,9 +32,8 @@ const TRAY_UID: u32 = 1001;
 pub enum TrayAction {
     ToggleVisible,
     TogglePause,
-    SetCharacterWhale,
-    SetCharacterNautilus,
-    SetCharacterAmumu,
+    SetCharacter(CharacterKind),
+    SetLanguage(Language),
     SetModeA,
     SetModeB,
     SelectAllMonitors,
@@ -57,10 +56,17 @@ const CMD_TOGGLE_TOP: u32 = 2006;
 const CMD_SETTINGS: u32 = 2007;
 const CMD_EXIT: u32 = 2008;
 const CMD_CHAR_WHALE: u32 = 2009;
+const CMD_CHAR_DRAGONFLY: u32 = 2014;
+const CMD_CHAR_FIREFLY: u32 = 2015;
+const CMD_CHAR_CRICKET: u32 = 2016;
 const CMD_CHAR_NAUTILUS: u32 = 2010;
 const CMD_CHAR_AMUMU: u32 = 2011;
+const CMD_CHAR_MISSFORTUNE: u32 = 2017;
+const CMD_CHAR_SAMIRA: u32 = 2018;
 const CMD_HELP: u32 = 2012;
 const CMD_GITHUB: u32 = 2013;
+const CMD_LANG_EN: u32 = 2019;
+const CMD_LANG_VI: u32 = 2020;
 const CMD_MON_ALL: u32 = 2100;
 const CMD_MON_TOGGLE_BASE: u32 = 2101; // 2101..=2116
 const CMD_MON_SOLO_BASE: u32 = 2201;   // 2201..=2216
@@ -121,6 +127,7 @@ impl TrayIcon {
                 let _ = AppendMenuW(m, flags, id as usize, PCWSTR(w.as_ptr()));
             };
 
+            let lang = settings.language;
             let with_hk = |label: &str, hk: &str| -> String {
                 if hk.is_empty() {
                     label.to_string()
@@ -133,7 +140,11 @@ impl TrayIcon {
                 menu,
                 CMD_TOGGLE_VISIBLE,
                 &with_hk(
-                    if visible { "Hide Overlay" } else { "Show Overlay" },
+                    if visible {
+                        lang.tr("Hide Overlay", "Ẩn Overlay")
+                    } else {
+                        lang.tr("Show Overlay", "Hiện Overlay")
+                    },
                     &settings.hotkey_toggle_hide,
                 ),
                 MF_STRING,
@@ -141,54 +152,103 @@ impl TrayIcon {
             add_item(
                 menu,
                 CMD_TOGGLE_PAUSE,
-                if paused { "Resume Animation" } else { "Pause Animation" },
+                if paused {
+                    lang.tr("Resume Animation", "Tiếp tục hoạt ảnh")
+                } else {
+                    lang.tr("Pause Animation", "Tạm dừng hoạt ảnh")
+                },
                 MF_STRING,
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add_item(
-                menu,
-                CMD_CHAR_WHALE,
-                &with_hk("Character: Holographic Whale (Default)", &settings.hotkey_char_whale),
-                check(settings.character == CharacterKind::Whale),
-            );
-            add_item(
-                menu,
-                CMD_CHAR_NAUTILUS,
-                &with_hk("Character: Nautilus (Titan of the Depths)", &settings.hotkey_char_nautilus),
-                check(settings.character == CharacterKind::Nautilus),
-            );
-            add_item(
-                menu,
-                CMD_CHAR_AMUMU,
-                &with_hk("Character: Amumu (The Sad Mummy)", &settings.hotkey_char_amumu),
-                check(settings.character == CharacterKind::Amumu),
-            );
+
+            // Categorized Character Submenus: Animals & LoL Characters
+            if let Ok(animal_menu) = CreatePopupMenu() {
+                add_item(
+                    animal_menu,
+                    CMD_CHAR_WHALE,
+                    &with_hk(CharacterKind::Whale.label(lang), &settings.hotkey_char_whale),
+                    check(settings.character == CharacterKind::Whale),
+                );
+                add_item(
+                    animal_menu,
+                    CMD_CHAR_DRAGONFLY,
+                    CharacterKind::Dragonfly.label(lang),
+                    check(settings.character == CharacterKind::Dragonfly),
+                );
+                add_item(
+                    animal_menu,
+                    CMD_CHAR_FIREFLY,
+                    CharacterKind::Firefly.label(lang),
+                    check(settings.character == CharacterKind::Firefly),
+                );
+                add_item(
+                    animal_menu,
+                    CMD_CHAR_CRICKET,
+                    CharacterKind::Cricket.label(lang),
+                    check(settings.character == CharacterKind::Cricket),
+                );
+                let lbl = to_wide(CharacterGroup::Animal.label(lang));
+                let _ = AppendMenuW(menu, MF_POPUP, animal_menu.0 as usize, PCWSTR(lbl.as_ptr()));
+            }
+            if let Ok(lol_menu) = CreatePopupMenu() {
+                add_item(
+                    lol_menu,
+                    CMD_CHAR_NAUTILUS,
+                    &with_hk("Nautilus (Titan of the Depths)", &settings.hotkey_char_nautilus),
+                    check(settings.character == CharacterKind::Nautilus),
+                );
+                add_item(
+                    lol_menu,
+                    CMD_CHAR_AMUMU,
+                    &with_hk("Amumu (The Sad Mummy)", &settings.hotkey_char_amumu),
+                    check(settings.character == CharacterKind::Amumu),
+                );
+                add_item(
+                    lol_menu,
+                    CMD_CHAR_MISSFORTUNE,
+                    "Miss Fortune (Bounty Hunter)",
+                    check(settings.character == CharacterKind::MissFortune),
+                );
+                add_item(
+                    lol_menu,
+                    CMD_CHAR_SAMIRA,
+                    "Samira (Desert Rose)",
+                    check(settings.character == CharacterKind::Samira),
+                );
+                let lbl = to_wide(CharacterGroup::Lol.label(lang));
+                let _ = AppendMenuW(menu, MF_POPUP, lol_menu.0 as usize, PCWSTR(lbl.as_ptr()));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(
                 menu,
                 CMD_MODE_A,
-                "Mode A: 2D Side-View",
+                lang.tr("Mode A: 2D Side-View", "Chế độ A: Bơi ngang 2D"),
                 check(settings.animation_mode == AnimationMode::ModeA),
             );
             add_item(
                 menu,
                 CMD_MODE_B,
-                "Mode B: 3D Swimming",
+                lang.tr("Mode B: 3D Swimming", "Chế độ B: Bơi 3D"),
                 check(settings.animation_mode == AnimationMode::ModeB),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
-            // Monitors submenu: All, per-monitor toggles (1, 2, 3, ...), and quick Solo picks
+            // Monitors submenu
             if let Ok(mon_menu) = CreatePopupMenu() {
                 let is_all = settings.monitor_selection.eq_ignore_ascii_case("All");
-                add_item(mon_menu, CMD_MON_ALL, "All Monitors", check(is_all));
+                add_item(
+                    mon_menu,
+                    CMD_MON_ALL,
+                    lang.tr("All Monitors", "Tất cả màn hình"),
+                    check(is_all),
+                );
                 let _ = AppendMenuW(mon_menu, MF_SEPARATOR, 0, PCWSTR::null());
                 for (i, m) in monitors.iter().take(16).enumerate() {
                     let active = is_monitor_selected(monitors, i, &settings.monitor_selection);
                     add_item(
                         mon_menu,
                         CMD_MON_TOGGLE_BASE + i as u32,
-                        &format!("Toggle {}", m.display_label(i)),
+                        &format!("{} {}", lang.tr("Toggle", "Bật/Tắt"), m.display_label(i)),
                         check(active),
                     );
                 }
@@ -198,12 +258,12 @@ impl TrayIcon {
                         add_item(
                             mon_menu,
                             CMD_MON_SOLO_BASE + i as u32,
-                            &format!("Only Monitor {}", i + 1),
+                            &format!("{} {}", lang.tr("Only Monitor", "Chỉ màn hình"), i + 1),
                             MF_STRING,
                         );
                     }
                 }
-                let sub_label = to_wide("Monitors");
+                let sub_label = to_wide(lang.tr("Monitors", "Màn hình"));
                 let _ = AppendMenuW(
                     menu,
                     MF_POPUP,
@@ -212,30 +272,48 @@ impl TrayIcon {
                 );
             }
 
+            // Language submenu (English default / Tiếng Việt)
+            if let Ok(lang_menu) = CreatePopupMenu() {
+                add_item(lang_menu, CMD_LANG_EN, "English", check(lang == Language::En));
+                add_item(lang_menu, CMD_LANG_VI, "Tiếng Việt", check(lang == Language::Vi));
+                let sub_label = to_wide(lang.tr("Language", "Ngôn ngữ"));
+                let _ = AppendMenuW(
+                    menu,
+                    MF_POPUP,
+                    lang_menu.0 as usize,
+                    PCWSTR(sub_label.as_ptr()),
+                );
+            }
+
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(
                 menu,
                 CMD_TOGGLE_CLICK_THROUGH,
-                "Click-Through",
+                lang.tr("Click-Through", "Xuyên chuột"),
                 check(settings.click_through),
             );
             add_item(
                 menu,
                 CMD_TOGGLE_TOP,
-                "Always on Top",
+                lang.tr("Always on Top", "Luôn trên cùng"),
                 check(settings.always_on_top),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add_item(menu, CMD_SETTINGS, "Settings...", MF_STRING);
+            add_item(menu, CMD_SETTINGS, lang.tr("Settings...", "Cài đặt..."), MF_STRING);
             add_item(
                 menu,
                 CMD_HELP,
-                &format!("Help / Quick Guide (v{APP_VERSION})..."),
+                &format!("{} (v{APP_VERSION})...", lang.tr("Help / Quick Guide", "Hướng dẫn nhanh")),
                 MF_STRING,
             );
-            add_item(menu, CMD_GITHUB, "Open GitHub (Demos & Updates)", MF_STRING);
+            add_item(
+                menu,
+                CMD_GITHUB,
+                lang.tr("Open GitHub (Demos & Updates)", "Mở GitHub (Demo & Cập nhật)"),
+                MF_STRING,
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add_item(menu, CMD_EXIT, "Exit HoloWhale", MF_STRING);
+            add_item(menu, CMD_EXIT, lang.tr("Exit HoloWhale", "Thoát HoloWhale"), MF_STRING);
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -256,9 +334,16 @@ impl TrayIcon {
             match cmd {
                 CMD_TOGGLE_VISIBLE => Some(TrayAction::ToggleVisible),
                 CMD_TOGGLE_PAUSE => Some(TrayAction::TogglePause),
-                CMD_CHAR_WHALE => Some(TrayAction::SetCharacterWhale),
-                CMD_CHAR_NAUTILUS => Some(TrayAction::SetCharacterNautilus),
-                CMD_CHAR_AMUMU => Some(TrayAction::SetCharacterAmumu),
+                CMD_CHAR_WHALE => Some(TrayAction::SetCharacter(CharacterKind::Whale)),
+                CMD_CHAR_DRAGONFLY => Some(TrayAction::SetCharacter(CharacterKind::Dragonfly)),
+                CMD_CHAR_FIREFLY => Some(TrayAction::SetCharacter(CharacterKind::Firefly)),
+                CMD_CHAR_CRICKET => Some(TrayAction::SetCharacter(CharacterKind::Cricket)),
+                CMD_CHAR_NAUTILUS => Some(TrayAction::SetCharacter(CharacterKind::Nautilus)),
+                CMD_CHAR_AMUMU => Some(TrayAction::SetCharacter(CharacterKind::Amumu)),
+                CMD_CHAR_MISSFORTUNE => Some(TrayAction::SetCharacter(CharacterKind::MissFortune)),
+                CMD_CHAR_SAMIRA => Some(TrayAction::SetCharacter(CharacterKind::Samira)),
+                CMD_LANG_EN => Some(TrayAction::SetLanguage(Language::En)),
+                CMD_LANG_VI => Some(TrayAction::SetLanguage(Language::Vi)),
                 CMD_MODE_A => Some(TrayAction::SetModeA),
                 CMD_MODE_B => Some(TrayAction::SetModeB),
                 CMD_MON_ALL => Some(TrayAction::SelectAllMonitors),

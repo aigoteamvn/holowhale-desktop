@@ -1,5 +1,7 @@
 # HoloWhale Desktop Configuration
 
+language = "En"
+character = "Whale"
 animation_mode = "ModeB"
 animation_speed = 5
 whale_scale = 100

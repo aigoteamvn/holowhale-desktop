@@ -8,6 +8,10 @@ use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 use holowhale::animation::amumu::{AmumuAction, AmumuController, AMUMU_TILE_H, AMUMU_TILE_W};
+use holowhale::animation::creatures::{
+    CreatureAction, CreatureController, CreatureKind, CREATURE_TILE_H, CREATURE_TILE_W,
+};
+use holowhale::animation::lol_adc::{AdcAction, AdcController, AdcKind, ADC_TILE_H, ADC_TILE_W};
 use holowhale::animation::nautilus::{NautilusAction, NautilusController, NAUTILUS_TILE_H, NAUTILUS_TILE_W};
 use holowhale::animation::swimming::SwimmingController;
 use holowhale::app::{App, RunOptions};
@@ -36,6 +40,7 @@ fn main() -> ExitCode {
     let mut promo_dir: Option<PathBuf> = None;
     let mut promo_amumu_dir: Option<PathBuf> = None;
     let mut benchmark_secs: Option<f64> = None;
+    let mut open_settings_on_start = false;
     let mut config_path = Settings::default_config_path();
 
     let mut i = 1;
@@ -45,10 +50,25 @@ fn main() -> ExitCode {
                 i += 1;
                 match args[i].to_ascii_lowercase().as_str() {
                     "whale" | "default" => character_override = Some(CharacterKind::Whale),
+                    "dragonfly" | "chuonchuon" | "chuon-chuon" => {
+                        character_override = Some(CharacterKind::Dragonfly)
+                    }
+                    "firefly" | "domdom" | "dom-dom" => {
+                        character_override = Some(CharacterKind::Firefly)
+                    }
+                    "cricket" | "demen" | "de-men" => {
+                        character_override = Some(CharacterKind::Cricket)
+                    }
                     "nautilus" | "naut" => character_override = Some(CharacterKind::Nautilus),
                     "amumu" | "mummy" => character_override = Some(CharacterKind::Amumu),
+                    "missfortune" | "miss-fortune" | "mf" => {
+                        character_override = Some(CharacterKind::MissFortune)
+                    }
+                    "samira" => character_override = Some(CharacterKind::Samira),
                     other => {
-                        error!("Unknown --character value '{other}' (expected 'whale', 'nautilus', or 'amumu')");
+                        error!(
+                            "Unknown --character value '{other}' (expected whale, dragonfly, firefly, cricket, nautilus, amumu, missfortune, or samira)"
+                        );
                         return ExitCode::FAILURE;
                     }
                 }
@@ -91,6 +111,9 @@ fn main() -> ExitCode {
             "--benchmark" if i + 1 < args.len() => {
                 i += 1;
                 benchmark_secs = args[i].parse::<f64>().ok();
+            }
+            "--open-settings" => {
+                open_settings_on_start = true;
             }
             "--help" | "-h" => {
                 print_help();
@@ -148,6 +171,7 @@ fn main() -> ExitCode {
         monitor_override,
         run_duration_secs: duration_secs,
         report_stats: duration_secs.is_some(),
+        open_settings_on_start,
     };
 
     match App::initialize(&opts) {
@@ -250,6 +274,41 @@ fn capture_mode_screenshots(out_dir: &PathBuf) -> Result<(), String> {
         let preview_path = out_dir.join(format!("{tag}.png"));
         renderer.render_amumu_to_png(&pose, &amumu_settings, &preview_path, true)?;
         info!("Saved {}", preview_path.display());
+    }
+
+    // Render Animal group showcase PNGs (Chuồn Chuồn, Đom Đóm, Dế Mèn)
+    renderer.resize(CREATURE_TILE_W, CREATURE_TILE_H);
+    let mut creature_settings = Settings::default();
+    creature_settings.glow_intensity = 88;
+    creature_settings.whale_scale = 115;
+    for (ck, tag) in [
+        (CreatureKind::Dragonfly, "animal_dragonfly"),
+        (CreatureKind::Firefly, "animal_firefly"),
+        (CreatureKind::Cricket, "animal_cricket"),
+    ] {
+        let mut ctrl = CreatureController::new(ck);
+        ctrl.set_snapshot_action(ck, CreatureAction::SignatureShow, 0.55, &layout);
+        let pose = ctrl.update(0.016, &creature_settings, &layout);
+        let p = out_dir.join(format!("{tag}.png"));
+        renderer.render_creature_to_png(&pose, &creature_settings, &p, true)?;
+        info!("Saved {}", p.display());
+    }
+
+    // Render LoL ADC showcase PNGs (Miss Fortune Bullet Time & Samira Style-S Inferno Trigger)
+    renderer.resize(ADC_TILE_W, ADC_TILE_H);
+    let mut adc_settings = Settings::default();
+    adc_settings.glow_intensity = 88;
+    adc_settings.whale_scale = 115;
+    for (ak, act, tag) in [
+        (AdcKind::MissFortune, AdcAction::SkillR, "lol_missfortune_r"),
+        (AdcKind::Samira, AdcAction::SkillR, "lol_samira_r"),
+    ] {
+        let mut ctrl = AdcController::new(ak);
+        ctrl.set_snapshot_action(ak, act, 0.48, &layout);
+        let pose = ctrl.update(0.016, &adc_settings, &layout);
+        let p = out_dir.join(format!("{tag}.png"));
+        renderer.render_adc_to_png(&pose, &adc_settings, &p, true)?;
+        info!("Saved {}", p.display());
     }
 
     Ok(())
@@ -404,6 +463,7 @@ fn run_benchmark_suite(secs_per_case: f64, config_path: PathBuf) -> Result<(), S
         monitor_override: None,
         run_duration_secs: Some(secs),
         report_stats: true,
+        open_settings_on_start: false,
     };
     let mut app = App::initialize(&opts)?;
 
@@ -465,7 +525,7 @@ fn print_help() {
          GitHub: https://github.com/aigoteamvn/holowhale-desktop\n\
          Usage: HoloWhale.exe [OPTIONS]\n\n\
          Options:\n\
-         \t--character <whale|nautilus|amumu>  Select character (default: whale)\n\
+         \t--character <whale|dragonfly|firefly|cricket|nautilus|amumu|missfortune|samira>\n\
          \t--mode <a|b>                        Start in Mode A (2D side-view) or Mode B (3D swimming)\n\
          \t--monitors <spec>                   Monitor selection: all, 1, 2, 3, 1,2, 2,3, 1,2,3, or device names\n\
          \t--config <path>                     Path to config.toml\n\

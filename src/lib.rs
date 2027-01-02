@@ -4,5 +4,6 @@ pub mod display;
 pub mod platform;
 pub mod renderer;
 pub mod settings;
+pub mod settings_ui;
 pub mod tray;
 pub mod window;

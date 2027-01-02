@@ -4,6 +4,8 @@
 //! whale geometry invariants.
 
 use holowhale::animation::amumu::{AmumuAction, AmumuController};
+use holowhale::animation::creatures::{CreatureAction, CreatureController, CreatureKind};
+use holowhale::animation::lol_adc::{AdcAction, AdcController, AdcKind};
 use holowhale::animation::nautilus::{NautilusAction, NautilusController};
 use holowhale::animation::swimming::SwimmingController;
 use holowhale::display::{
@@ -14,7 +16,8 @@ use holowhale::renderer::particles::{build_particles_2d, build_particles_3d};
 use holowhale::renderer::whale_2d::build_whale_2d;
 use holowhale::renderer::whale_3d::build_whale_3d;
 use holowhale::settings::{
-    normalize_hotkey, parse_hotkey, AnimationMode, CharacterKind, ParticleDensity, Settings,
+    normalize_hotkey, parse_hotkey, AnimationMode, CharacterGroup, CharacterKind, Language,
+    ParticleDensity, Settings,
 };
 
 fn mock_monitor(
@@ -189,7 +192,17 @@ fn three_monitor_subset_selection_and_non_adjacent_masking() {
 
 #[test]
 fn settings_sanitize_and_round_trip() {
+    assert_eq!(Settings::default().language, Language::En);
+    assert_eq!(CharacterKind::Dragonfly.short_label(Language::En), "Dragonfly");
+    assert_eq!(CharacterKind::Dragonfly.short_label(Language::Vi), "Chuồn Chuồn");
+    assert_eq!(CharacterKind::Firefly.label(Language::En), "Firefly");
+    assert_eq!(CharacterKind::Cricket.label(Language::En), "Cricket");
+    assert!(CharacterKind::in_group(CharacterGroup::Animal).contains(&CharacterKind::Whale));
+    assert!(CharacterKind::in_group(CharacterGroup::Animal).contains(&CharacterKind::Dragonfly));
+    assert!(CharacterKind::in_group(CharacterGroup::Lol).contains(&CharacterKind::Nautilus));
+
     let mut s = Settings {
+        language: Language::Vi,
         character: CharacterKind::Nautilus,
         animation_mode: AnimationMode::ModeB,
         animation_speed: 99,
@@ -536,5 +549,98 @@ fn amumu_all_in_combo_passive_q_w_e_r_and_zero_clipping() {
         assert!(builder.solid_verts.len() > 300);
         assert!(builder.line_verts.len() > 500);
         assert!(builder.vfx_indices.len() > 300);
+    }
+}
+
+#[test]
+fn animal_creatures_and_lol_adcs_animate_without_clipping() {
+    let layout = DisplayLayout::from_monitors(
+        vec![
+            mock_monitor("\\\\.\\DISPLAY1", 0, 0, 2560, 1440, 96, true),
+            mock_monitor("\\\\.\\DISPLAY2", 2560, 0, 2560, 1440, 96, false),
+        ],
+        "All",
+    );
+    let mut settings = Settings::default();
+    settings.animation_speed = 7;
+    let mut builder = NautilusMeshBuilder::new();
+
+    // 1. Animals: Dragonfly (Chuồn Chuồn), Firefly (Đom Đóm), Cricket (Dế Mèn)
+    for ck in [CreatureKind::Dragonfly, CreatureKind::Firefly, CreatureKind::Cricket] {
+        let mut ctrl = CreatureController::new(ck);
+        let mut saw_special = false;
+        let mut saw_sig = false;
+        for _ in 0..900 {
+            let pose = ctrl.update(1.0 / 30.0, &settings, &layout);
+            if pose.action == CreatureAction::SpecialMove {
+                saw_special = true;
+            }
+            if pose.action == CreatureAction::SignatureShow && pose.signature_progress.is_some() {
+                saw_sig = true;
+            }
+            let tx0 = pose.tile_offset.0;
+            let ty0 = pose.tile_offset.1;
+            let tx1 = tx0 + pose.tile_size.0 as f32;
+            let ty1 = ty0 + pose.tile_size.1 as f32;
+            assert!(
+                pose.pos_px.x >= tx0 + 100.0 && pose.pos_px.x <= tx1 - 100.0
+                    && (pose.pos_px.y - pose.jump_height_px) >= ty0 + 40.0
+                    && pose.pos_px.y <= ty1 - 60.0,
+                "{ck:?} clipped tile bounds: pos={:?} jump={}",
+                pose.pos_px,
+                pose.jump_height_px
+            );
+        }
+        assert!(saw_special, "{ck:?} should perform SpecialMove");
+        assert!(saw_sig, "{ck:?} should perform SignatureShow");
+
+        ctrl.set_snapshot_action(ck, CreatureAction::SignatureShow, 0.55, &layout);
+        let pose = ctrl.update(0.016, &settings, &layout);
+        builder.build_creature(&pose);
+        assert!(builder.line_verts.len() > 300);
+        assert!(builder.vfx_indices.len() > 200);
+    }
+
+    // 2. LoL ADCs: Miss Fortune (Q/W/E/R) & Samira (Style Rank E..S + Q/W/E/R)
+    for ak in [AdcKind::MissFortune, AdcKind::Samira] {
+        let mut ctrl = AdcController::new(ak);
+        let mut saw_q = false;
+        let mut saw_w = false;
+        let mut saw_e = false;
+        let mut saw_r = false;
+        let mut saw_rank_s = false;
+        for _ in 0..1200 {
+            let pose = ctrl.update(1.0 / 30.0, &settings, &layout);
+            match pose.action {
+                AdcAction::SkillQ => saw_q = true,
+                AdcAction::SkillW => saw_w = true,
+                AdcAction::SkillE => saw_e = true,
+                AdcAction::SkillR => saw_r = true,
+                _ => {}
+            }
+            if pose.style_rank == 6 {
+                saw_rank_s = true;
+            }
+            let tx0 = pose.tile_offset.0;
+            let ty0 = pose.tile_offset.1;
+            let tx1 = tx0 + pose.tile_size.0 as f32;
+            let ty1 = ty0 + pose.tile_size.1 as f32;
+            assert!(
+                pose.pos_px.x >= tx0 + 90.0 && pose.pos_px.x <= tx1 - 90.0
+                    && pose.pos_px.y >= ty0 + 80.0 && pose.pos_px.y <= ty1 - 80.0,
+                "{ak:?} clipped tile bounds: pos={:?}",
+                pose.pos_px
+            );
+        }
+        assert!(saw_q && saw_w && saw_e && saw_r, "{ak:?} should execute full Q/W/E/R kit");
+        if ak == AdcKind::Samira {
+            assert!(saw_rank_s, "Samira should reach Style Rank S (6)");
+        }
+
+        ctrl.set_snapshot_action(ak, AdcAction::SkillR, 0.50, &layout);
+        let pose = ctrl.update(0.016, &settings, &layout);
+        builder.build_adc(&pose);
+        assert!(builder.line_verts.len() > 400);
+        assert!(builder.vfx_indices.len() > 200);
     }
 }
